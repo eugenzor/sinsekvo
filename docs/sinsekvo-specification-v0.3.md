@@ -6,7 +6,7 @@
 | --- | --- |
 | Project | Sinsekvo |
 | Package / CLI | `sinsekvo` (proposed; availability unverified) |
-| Specification | v0.2.0 — revised MVP specification |
+| Specification | v0.3.0 — resumable Apply and plan listing |
 | Category | Agentic orchestration for spec-driven development (SDD) |
 | Foundation | [OpenSpec](https://github.com/Fission-AI/OpenSpec) |
 | Target agents | Claude Code first; Codex through a provider-specific adapter |
@@ -42,13 +42,13 @@ Instead of producing one enormous OpenSpec change, Sinsekvo creates a plan conta
 ### 2.1 MVP
 
 1. Install and initialize Sinsekvo in an existing OpenSpec repository.
-2. Install and update versioned agent skills and model-specific subagent definitions for exploration, proposal, application, status, recovery and archival. `init` creates the project configuration and plan directories; `update` refreshes managed workflow assets without replacing project data.
+2. Install and update versioned agent skills and model-specific subagent definitions for exploration, proposal, application (including recovery), status and archival. `init` creates the project configuration and plan directories; `update` refreshes managed workflow assets without replacing project data.
 3. Explore the problem and record requirements, constraints, options and unresolved questions.
 4. Generate a reviewable, validated ordered plan with one dedicated OpenSpec prompt per item.
 5. Approve a specific plan revision when applying it.
 6. Execute every item through OpenSpec exploration, proposal, implementation, verification and archival using native subagents with independently configured models and reasoning effort.
 7. Persist progress after each stage, recover interrupted runs and avoid duplicating completed changes.
-8. Report overall progress and final acceptance evidence; archive finished plans explicitly.
+8. List all non-archived plans with item counts and activity/completion dates; report detailed progress and final acceptance evidence; archive finished plans explicitly.
 
 ### 2.2 Non-goals for MVP
 
@@ -103,7 +103,7 @@ sinsekvo update
 
 The command must discover the previously initialized adapters, validate the existing configuration, compare asset checksums, refresh managed assets and remove only obsolete, unmodified managed assets. It must preserve existing model and effort settings, plans, prompts, archives, execution state and unrelated skills. Newly introduced optional configuration values are resolved from defaults without overwriting user choices; incompatible schema changes require an explicit migration. Locally modified managed assets are reported as conflicts and not silently overwritten. Updates must be refused while a plan is actively executing; interrupted runs retain their provenance and must be reconciled before resuming under updated skills. OpenSpec skills themselves are maintained separately by `openspec update`.
 
-Render generated subagents again on every update, including when only `config.yaml` has changed. Report whether the current host session must be restarted or reloaded for changes to take effect.
+When upgrading an older installation, remove the obsolete Sinsekvo resume skill and wrappers only if their recorded checksums match; report locally modified copies as conflicts. Do not install a resume skill in new projects. Render generated subagents again on every update, including when only `config.yaml` has changed. Report whether the current host session must be restarted or reloaded for changes to take effect.
 
 ### 3.2 Agent commands
 
@@ -113,9 +113,8 @@ These are Sinsekvo agent interactions, not shell commands. The exact invocation 
 | --- | --- | --- | --- |
 | Explore | `/sinsekvo:explore` | `$sinsekvo-explore` | Investigate an initiative |
 | Propose | `/sinsekvo:propose` | `$sinsekvo-propose` | Create or revise its plan |
-| Apply | `/sinsekvo:apply` | `$sinsekvo-apply` | Approve and execute a plan |
+| Apply | `/sinsekvo:apply` | `$sinsekvo-apply` | Start or continue a plan from its verified checkpoint |
 | Status | `/sinsekvo:status` | `$sinsekvo-status` | Explain current progress |
-| Resume | `/sinsekvo:resume` | `$sinsekvo-resume` | Recover and continue execution |
 | Archive | `/sinsekvo:archive` | `$sinsekvo-archive` | Close a finished initiative |
 
 Claude Code command aliases and Codex discovery paths are installer contracts to verify against supported agent versions; the logical workflow names remain stable.
@@ -134,7 +133,7 @@ Example interaction in Claude Code:
 # Agent processes all items until complete, interrupted or blocked.
 
 /sinsekvo:status organization-permissions
-/sinsekvo:resume organization-permissions   # only if necessary
+/sinsekvo:apply organization-permissions    # if interrupted, continue automatically
 /sinsekvo:archive organization-permissions
 ```
 
@@ -179,7 +178,7 @@ The parent agent remains responsible for sequencing, state transitions and evalu
 
 The CLI provides deterministic decisions and rejects invalid stage transitions. It does not generate code, autonomously prompt a model, or rely on a particular model provider.
 
-The sequence can continue across agent turns or sessions using persisted state. A single `apply` is the intended user experience, but the package cannot guarantee an agent session will survive context limits, tool permissions or host interruptions. `resume` continues from the latest verified checkpoint.
+The sequence can continue across agent turns or sessions using persisted state. A single `apply` is the intended user experience, but the package cannot guarantee an agent session will survive context limits, tool permissions or host interruptions. Invoking `apply` again continues from the latest verified checkpoint, after reconciliation. No separate resume workflow is installed or required.
 
 ### 4.2 Proposed technology stack
 
@@ -229,7 +228,7 @@ Return findings, risks, scope conflicts and references to persisted evidence.
 
 The Propose worker writes only its owned OpenSpec proposal artifacts; Apply edits application source and tests within scope; Verify reviews the actual implementation; Archive performs only the owned upstream archive and expected spec merge. Workers must obey the host's permissions and report material decisions to the parent rather than independently expanding the approved scope.
 
-The YAML file is the source of truth. `init` and `update` render definitions; before Apply or Resume, the CLI checks generated definitions against the active configuration and refuses stale definitions until synchronized. If the installed host supports safe per-invocation settings, an adapter may use those instead, but the effective settings must still match the approved run configuration. Model aliases remain host-resolved rather than hardcoded to dated model IDs. Full model IDs can be configured where supported. Codex requires its own compatible model mappings; Claude aliases must not be sent to Codex. The initial default configuration targets Claude Code.
+The YAML file is the source of truth. `init` and `update` render definitions; before every Apply invocation, including continuation, the CLI checks generated definitions against the active configuration and refuses stale definitions until synchronized. If the installed host supports safe per-invocation settings, an adapter may use those instead, but the effective settings must still match the approved run configuration. Model aliases remain host-resolved rather than hardcoded to dated model IDs. Full model IDs can be configured where supported. Codex requires its own compatible model mappings; Claude aliases must not be sent to Codex. The initial default configuration targets Claude Code.
 
 Native provider policies, environment overrides, account entitlements and model availability can affect the actual model or effort. `doctor` reports detectable conflicts; the orchestrator must not deliberately downgrade or substitute models without explicit user approval. Record requested and, when observable, actual model and effort, plus any fallback or mismatch. Never claim that requested settings were verified when the host does not expose them. A detected mismatch blocks further execution until resolved. No AI API keys or direct provider SDK calls are introduced.
 
@@ -251,6 +250,7 @@ my-project/
 │   │       ├── proposal.md
 │   │       ├── plan.md
 │   │       ├── plan.json
+│   │       ├── metadata.json          # durable activity/completion metadata
 │   │       ├── prompts/
 │   │       │   ├── 001-organization-model.md
 │   │       │   ├── 002-memberships.md
@@ -310,15 +310,32 @@ No OpenSpec change is created and no application code is modified while proposin
 
 The developer invokes `apply` for a specific plan. The agent displays the plan revision, item count and material risks; invoking apply authorizes the reviewed revision when unambiguous. Any unreviewed or modified plan requires explicit confirmation. No separate approval is needed for routine in-scope items.
 
-The skill runs preflight checks, records approval of the exact plan content, acquires the repository lock and executes the next eligible item. All dependencies must already be successfully archived. The next item is not started until the current item is archived and its evidence is recorded.
+The skill runs preflight checks, acquires the repository lock, validates or records approval of the exact plan content, and reconciles existing state before selecting work. The same Apply entry point handles both new and previously started plans. All dependencies must already be successfully archived. The next item is not started until the current item is archived and its evidence is recorded.
 
 Each iteration performs the lifecycle described in Section 7 using the stage-specific subagents from Section 4.3. At run start, persist a snapshot/digest of the effective model routing and managed skill versions. A changed routing configuration or skill version during recovery requires explicit acknowledgement and reconciliation before continuing; it never silently rewrites prior execution provenance. The loop ends only when all items finish, a gate fails, the user stops the run, or the agent session is interrupted.
 
-### 6.4 Status and resume
+### 6.3.1 Apply is the only start/continue workflow
+
+The Apply skill is restartable and idempotent with respect to verified completed work. On every invocation, load the canonical plan, approval, runtime checkpoints and observed OpenSpec state. Do not initialize a new execution over an existing plan state.
+
+| Observed plan state | Apply behavior |
+| --- | --- |
+| Proposed / not started | Validate and approve the reviewed revision, then start the first eligible item |
+| Approved / paused / interrupted | Reuse unchanged approval, reconcile artifacts and continue from the last verified checkpoint |
+| Partially implemented | Reuse the owned change ID, inspect existing implementation and tasks, continue only unfinished work |
+| Blocked | Reevaluate the blocker; proceed only when it is resolved and retry policy permits; otherwise report it |
+| Running with a live owner | Reject a second execution without disturbing the current run |
+| All items completed, final acceptance pending | Run remaining initiative-level verification, without repeating item implementation |
+| Completed | Return the existing completion result without rerunning stages or modifying timestamps |
+| Archived | Report that the plan is archived; never reopen it implicitly |
+
+Reconciliation is mandatory before continuation, including after a crash between an upstream side effect and a checkpoint write. A completed item with contradictory evidence blocks execution for investigation rather than being silently reapplied. Preserve existing source changes and the original change ID. Reuse approval only for the unchanged approved content; configuration or skill changes follow the existing provenance rules. A failed stage is retried only after the cause has been addressed; attempts are not reset by invoking Apply again. Safe abandoned-lock recovery is part of Apply, with confirmation only if ownership cannot be established or another material ambiguity exists. No extra user-facing command is necessary in the normal interruption/continuation path.
+
+### 6.4 Status and list
 
 `status` is read-only. It shows plan revision, approved revision, completed items, current stage, blockers, next action, attempts and archived OpenSpec references. It must distinguish persisted state from drift found in the repository.
 
-`resume` reconciles state and artifacts before continuing; it may reuse approval only when the approved content is unchanged. The agent reviews partially implemented code and does not blindly replay a previous apply operation. A failed stage may be retried after addressing the reason; a retry is not equivalent to resetting completed work.
+`sinsekvo list` is a deterministic shell command that displays every non-archived initiative, including completed but not yet archived plans. See Section 10.1 for its output and data contract. It requires neither an agent session nor an LLM call.
 
 ### 6.5 Archive initiative
 
@@ -412,7 +429,7 @@ Example `plan.json`:
 ### 8.1 Validation requirements
 
 - Supported schema version; nonempty goal, title, acceptance criteria and items.
-- Plan ID and change IDs must be safe slugs within upstream naming constraints. Item IDs and change IDs must be unique; change IDs are persisted, not regenerated on resume.
+- Plan ID and change IDs must be safe slugs within upstream naming constraints. Item IDs and change IDs must be unique; change IDs are persisted, not regenerated when Apply continues an existing plan.
 - Dependencies reference existing items and must precede the dependent item in manifest order; cycles and forward dependencies are invalid.
 - All referenced files exist within the plan directory. Reject path traversal and symlink escapes.
 - Prompt files are nonempty; each item has measurable acceptance criteria.
@@ -468,7 +485,7 @@ EXPLORING -> PROPOSED -> APPROVED -> RUNNING -> COMPLETED -> ARCHIVED
                                   BLOCKED
 ```
 
-`RUNNING` can also become `PAUSED` on a cooperative stop, with `resume` returning to `RUNNING`. Abrupt termination may leave persisted state as `RUNNING`; status then reports an interrupted run once the lock is proven inactive. Plan revisions are allowed before approval; changes to remaining work after approval invalidate approval and return the plan to `PROPOSED`. Completed items and their identity are immutable. If previous work needs revision, append a new corrective item instead of editing historical records.
+`RUNNING` can also become `PAUSED` on a cooperative stop, with a subsequent `apply` returning to `RUNNING` after reconciliation. Abrupt termination may leave persisted state as `RUNNING`; status then reports an interrupted run once the lock is proven inactive. Plan revisions are allowed before approval; changes to remaining work after approval invalidate approval and return the plan to `PROPOSED`. Completed items and their identity are immutable. If previous work needs revision, append a new corrective item instead of editing historical records.
 
 ### 9.2 Item state
 
@@ -481,6 +498,9 @@ Example runtime state (abbreviated):
   "schemaVersion": 1,
   "planId": "organization-permissions",
   "status": "running",
+  "createdAt": "2026-11-30T19:00:00Z",
+  "updatedAt": "2026-11-30T20:30:00Z",
+  "completedAt": null,
   "approval": {
     "revision": 1,
     "digest": "sha256:<computed-digest>",
@@ -504,11 +524,15 @@ Example runtime state (abbreviated):
 }
 ```
 
+### 9.2.1 Listing metadata
+
+Initialize plan creation metadata on the first persisted exploration or proposal, even before execution starts. Keep `createdAt` immutable, advance `updatedAt` on meaningful persisted plan or execution transitions, and set `completedAt` exactly when final acceptance is recorded. Keep a versioned `metadata.json` alongside plan documents for durable creation, proposal revision activity and final completion information. Runtime state is authoritative for local execution progress; the CLI reconciles metadata with the authoritative transition/checkpoint after interrupted writes, and read-only listing reports uncertainty rather than performing repairs. Metadata is not an approval input and must not affect the plan digest. Preserve it when archiving. A completion record references the accepted plan digest and final report; it is written only after verified final acceptance. When runtime evidence is unavailable, the listing may use a matching durable completion record for completed plans; other progress is unknown unless supported by evidence. Do not claim a new clone's missing runtime state represents zero completed items.
+
 ### 9.3 Atomicity and locking
 
 - Serialize all state mutations using a repository-scoped exclusive lock, not just a per-plan lock, because OpenSpec's base specs and working tree are shared.
 - The CLI issues a run token, persisted with the lock; mutating stage commands must present that token. Since CLI subprocesses are short-lived, do not treat the PID of a completed CLI invocation as the run owner.
-- Store run ownership and heartbeat metadata; use explicit recovery of stale or abandoned locks, never automatic lock stealing based solely on elapsed time. The lock coordinates cooperating Sinsekvo runners, not external editors or agents.
+- Store run ownership and heartbeat metadata; allow Apply to recover an abandoned lock when ownership is conclusively inactive, using the common lock protocol and an atomic ownership check; if ownership is ambiguous, block and request explicit resolution. Never steal a lock based solely on elapsed time. The lock coordinates cooperating Sinsekvo runners, not external editors or agents.
 - Write state via temporary file and atomic rename on the same filesystem; flush when supported. Maintain a monotonically increasing state revision and include it in transition requests to reject stale writes.
 - Store append-only JSONL events with event IDs and state revision. State and event log are not one atomic filesystem transaction; reconcile interrupted writes using a persisted transition ID and regenerate a missing event from authoritative state if necessary.
 - Record intent before invoking a mutating upstream operation, then verify its observed outcome before advancing the checkpoint.
@@ -541,7 +565,8 @@ sinsekvo init --tools claude,codex     # explicitly select adapters
 sinsekvo update                       # use initialized adapters
 sinsekvo update --check                # read-only asset comparison
 sinsekvo doctor --json
-sinsekvo list --json
+sinsekvo list                          # all non-archived plans
+sinsekvo list --json                    # same plans, structured output
 sinsekvo plan validate <plan-id> --json
 sinsekvo plan render <plan-id>
 sinsekvo plan approve <plan-id> --digest <sha256>
@@ -555,15 +580,59 @@ sinsekvo run reconcile <plan-id> --json
 sinsekvo run heartbeat <plan-id> --run-id <uuid>
 sinsekvo run pause <plan-id> --run-id <uuid>
 sinsekvo run release <plan-id> --run-id <uuid>
-sinsekvo run recover <plan-id>           # explicit stale-lock recovery
+sinsekvo run recover <plan-id>           # internal recovery helper; Apply invokes when needed
 sinsekvo archive <plan-id>
 ```
 
-`run next` returns the next eligible item and stage, resolved worker name, requested model and effort, or a terminal/blocked disposition. It does not call an AI model. `run context` returns prompt paths, approved initiative context, prior outcomes, upstream change identity and relevant verification requirements. The transition command checks permitted edges, evidence, approval digest, ownership and upstream state before modifying progress. `run reconcile` reports drift by default; recovery mutations require an explicit run lock and confirmation when ambiguous. The agent status and resume skills wrap these operations.
+`run next` returns the next eligible item and stage, resolved worker name, requested model and effort, or a terminal/blocked disposition. It does not call an AI model. `run context` returns prompt paths, approved initiative context, prior outcomes, upstream change identity and relevant verification requirements. The transition command checks permitted edges, evidence, approval digest, ownership and upstream state before modifying progress. `run reconcile` reports drift by default; recovery mutations require an explicit run lock and confirmation when ambiguous. The agent Status and Apply skills wrap these operations. `run start` is a start-or-continue operation: it must never reset existing state, completed items, attempt counts or approval history. Apply uses reconciliation and recovery helpers automatically; these are low-level CLI operations, not separate agent workflows.
 
 All mutating commands must use the common lock protocol, including approval, plan changes and archival. `--json` produces one versioned JSON object on stdout, with diagnostics on stderr. No interactive input is required when all necessary explicit arguments are provided, except intentionally confirmed recovery actions.
 
 Proposed exit codes: `0` success, `1` unexpected error, `2` invalid arguments/plan, `3` blocked or failed gate, `4` incompatible environment, `5` lock conflict, `6` approval mismatch.
+
+### 10.1 Plan listing
+
+```bash
+sinsekvo list
+```
+
+Example output (illustrative data):
+
+```text
+Plans:
+  direct-api-host       10/43 items    3h ago
+  add-blog               0/39 items    3h ago
+  seo-optimization      ✓ Complete    9/12/2026
+```
+
+- Discover plans under `sinsekvo/plans/`. Exclude plans moved to `sinsekvo/archive/` and any plan with a reconciled archived status. Include completed initiatives until they are explicitly archived (or archived by an explicitly enabled automatic archival policy).
+- For incomplete plans, display the plan ID, verified completed item count / total item count, and time since last meaningful activity. Count an item only after its OpenSpec archive and completion checkpoint are confirmed; do not count individual OpenSpec task checkboxes.
+- Show `✓ Complete` and the actual initiative completion date only after all item archives and final acceptance are confirmed. If all items are done but final acceptance is pending or failed, show the item fraction and a concise verification/blocked indicator, not `Complete`.
+- Store timestamps as timezone-aware UTC ISO 8601 strings. Use the local timezone for display. Relative time is based on `updatedAt` (creation if there has been no later activity): e.g. `just now`, `12m ago`, `3h ago`, `2d ago`. Completed dates use `D/M/YYYY`. Reading a plan, listing it, heartbeats, and no-op Apply calls do not change activity timestamps.
+- Sort incomplete plans first by descending activity time, then completed plans by descending completion time; break ties by plan ID. Align columns dynamically, with no truncation of IDs in ordinary terminal output. Provide an ASCII fallback for terminals that cannot encode the check mark.
+- Include exploration-only drafts if present (`Exploring`, with no invented item total). If a manifest is invalid or runtime progress cannot be safely determined, display a concise invalid/unknown indicator instead of inventing progress. Do not silently drop such a plan. The detailed status command can explain the issue.
+- If no non-archived plans exist, print `No plans found.` and exit successfully. Read-only listing must not acquire an exclusive execution lock or mutate progress; use atomic snapshots and report uncertainty if concurrent archival makes a row inconsistent.
+
+`sinsekvo list --json` returns the same scope and ordering without terminal formatting. Return a versioned object with a `plans` array. Each entry contains `id`, `status`, `completedItems`, `totalItems`, `createdAt`, `updatedAt`, `completedAt`, and an optional diagnostic. Counts and dates are nullable when unknown; `completedAt` is null until acceptance succeeds. Machine-readable timestamps are UTC, not relative strings.
+
+```json
+{
+  "schemaVersion": 1,
+  "plans": [
+    {
+      "id": "direct-api-host",
+      "status": "paused",
+      "completedItems": 10,
+      "totalItems": 43,
+      "createdAt": "2026-12-10T09:00:00Z",
+      "updatedAt": "2026-12-10T12:00:00Z",
+      "completedAt": null
+    }
+  ]
+}
+```
+
+Listing uses validated manifests, atomic runtime snapshots and durable completion metadata. It must not infer progress solely from directory modification times or agent assertions. No network access or AI execution is required.
 
 ## 11. OpenSpec integration
 
@@ -713,7 +782,6 @@ sinsekvo/
 │           │   ├── sinsekvo-propose/SKILL.md
 │           │   ├── sinsekvo-apply/SKILL.md
 │           │   ├── sinsekvo-status/SKILL.md
-│           │   ├── sinsekvo-resume/SKILL.md
 │           │   └── sinsekvo-archive/SKILL.md
 │           ├── templates/
 │           │   ├── config.yaml
@@ -741,9 +809,9 @@ Package workflow assets and templates inside the Python wheel and sdist, accesse
 | AC-05 | Invalid dependencies or duplicate change IDs | Plan rejected before execution |
 | AC-06 | Modify a prompt after approval | Execution stops until re-approved |
 | AC-07 | Test failure during implementation | No archive or later item starts; failure is recorded |
-| AC-08 | Interrupt before/after each upstream operation | Resume reconciles observed state; no duplicate changes or archives |
+| AC-08 | Interrupt before/after each upstream operation | Reinvoking Apply reconciles observed state; no duplicate changes or archives |
 | AC-09 | Interrupt after archive but before state update | Matching archive and evidence recovered; no reapplication |
-| AC-10 | Two concurrent Sinsekvo runs | Second writer rejected; explicit recovery required for abandoned lock |
+| AC-10 | Two concurrent Sinsekvo runs | Second writer rejected; Apply safely recovers conclusively abandoned locks, ambiguous ownership blocks |
 | AC-11 | Unrelated active OpenSpec change | No adoption, mutation or archival of unrelated change |
 | AC-12 | Final integration check fails | Initiative not completed or archived |
 | AC-13 | Unsupported upstream version or missing skill | Doctor reports incompatibility and apply blocks |
@@ -762,6 +830,13 @@ Package workflow assets and templates inside the Python wheel and sdist, accesse
 | AC-26 | Run `update --check` and repeat unchanged update | Check is read-only; repeated update is idempotent |
 | AC-27 | Install wheel using uv in a clean environment | Typer CLI and all bundled skills/templates available |
 | AC-28 | Select Codex without compatible model mappings | Doctor reports missing mappings and execution blocks |
+| AC-29 | List a mix of pending, interrupted, completed and archived plans | Only non-archived plans shown; accurate item counts, relative activity and completion date; stable ordering |
+| AC-30 | List empty repository, exploration draft or unknown progress | Successful empty result; drafts and unknown/invalid plans shown without fabricated counts |
+| AC-31 | Run list and list --json during execution | Read-only consistent snapshots; no lock conflict or timestamp updates; structured output matches displayed scope |
+| AC-32 | Apply after interruption with owned uncommitted changes | Continue the current change; no clean-worktree rejection for owned work; no repeated completed items |
+| AC-33 | Apply after last archive but before final acceptance | Perform pending final checks; do not repeat any item; list shows fraction until accepted |
+| AC-34 | Apply a completed or archived plan | No new execution, implementation, or timestamp mutation; clear terminal result |
+| AC-35 | Upgrade a repository containing the obsolete managed resume skill | Update removes obsolete unmodified managed assets, reports conflicts for modified files; only Apply is needed for continuation |
 
 Unit tests cover schemas, ordering, digests, lock behavior, state transitions and reconciliation. Integration tests use temporary Git repositories and a controlled fake OpenSpec CLI for failure injection. Contract tests use a pinned real OpenSpec release for CLI behavior, artifact checks and archive semantics. End-to-end agent smoke tests in Claude Code verify actual skill discovery, native subagent model/effort routing, multi-item execution and recovery; Codex must pass equivalent tests before being advertised as supported; simulated agent results alone do not satisfy these tests. No AI API key is required for the deterministic test suite.
 
@@ -779,7 +854,7 @@ Sinsekvo itself can be developed incrementally using OpenSpec. Suggested initial
 | 6 | `install-agent-skills` | Versioned assets, init/update synchronization, manifests, Claude Code installer and explore/propose skills |
 | 7 | `configure-subagents` | YAML stage routing, Claude subagent templates, provider capability checks and model provenance |
 | 8 | `orchestrate-implementation` | Apply loop, stage gates, verification and sequential archival |
-| 9 | `recover-and-report` | Status, resume, stale-lock recovery, final acceptance and plan archive |
+| 9 | `recover-and-report` | List, status, automatic Apply continuation, stale-lock recovery, final acceptance and plan archive |
 | 10 | `release-mvp` | Real upstream and Claude Code smoke tests, documentation and PyPI packaging |
 | 11 | `support-codex` | Provider-specific model mapping, installer and equivalent agent smoke tests |
 
@@ -801,7 +876,8 @@ Possible post-MVP work: dynamic model routing, opt-in escalation on failures, ad
 | OpenSpec stage models | Decided: Fable/high for Explore and Propose; Opus/medium for Apply and Archive; Verify inherits Apply unless overridden |
 | Skill update semantics | Latest assets bundled in installed release; `uv tool upgrade sinsekvo` fetches latest package; `sinsekvo update` synchronizes project |
 | Approval | One reviewed plan revision authorizes its scoped changes; re-approval on revision |
-| Execution | Current host agent session drives loop using native subagents; no independent headless runner in MVP |
+| Execution | Current host agent session drives loop using native subagents; Apply starts or continues the same plan; no separate resume skill or headless runner in MVP |
+| Plan listing | Non-archived plans only, including completed plans; incomplete first, descending activity; local D/M/YYYY completion dates |
 | Initiative archive | Explicit user command after successful final acceptance |
 
 ## 20. Upstream references
