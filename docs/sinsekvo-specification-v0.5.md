@@ -6,7 +6,7 @@
 | --- | --- |
 | Project | Sinsekvo |
 | Package / CLI | `sinsekvo` (proposed; availability unverified) |
-| Specification | v0.3.0 — resumable Apply and plan listing |
+| Specification | v0.5.0 — Markdown item completion checkboxes |
 | Category | Agentic orchestration for spec-driven development (SDD) |
 | Foundation | [OpenSpec](https://github.com/Fission-AI/OpenSpec) |
 | Target agents | Claude Code first; Codex through a provider-specific adapter |
@@ -35,19 +35,19 @@ Instead of producing one enormous OpenSpec change, Sinsekvo creates a plan conta
 - **Sequential and bounded.** Execute one plan item at a time; stop when safe continuation is not possible.
 - **Human approval at the initiative level.** Applying an approved plan authorizes its defined scope, not arbitrary future work.
 - **Repository-native persistence.** Store readable planning documents and structured progress in files; require no database or hosted service.
-- **Evidence before completion.** A task checkbox or agent assertion alone is insufficient to declare an initiative complete.
+- **Visible, evidence-backed progress.** Every plan item has a Markdown completion checkbox, automatically checked after verified OpenSpec archival. A checkbox or agent assertion alone is insufficient to declare an item or initiative complete.
 
 ## 2. Scope
 
 ### 2.1 MVP
 
 1. Install and initialize Sinsekvo in an existing OpenSpec repository.
-2. Install and update versioned agent skills and model-specific subagent definitions for exploration, proposal, application (including recovery), status and archival. `init` creates the project configuration and plan directories; `update` refreshes managed workflow assets without replacing project data.
+2. Install and update versioned agent skills and model-specific subagent definitions for exploration, proposal, application (including recovery), status, native verification and archival. `init` creates the project configuration and plan directories; `update` refreshes managed workflow assets without replacing project data.
 3. Explore the problem and record requirements, constraints, options and unresolved questions.
 4. Generate a reviewable, validated ordered plan with one dedicated OpenSpec prompt per item.
 5. Approve a specific plan revision when applying it.
-6. Execute every item through OpenSpec exploration, proposal, implementation, verification and archival using native subagents with independently configured models and reasoning effort.
-7. Persist progress after each stage, recover interrupted runs and avoid duplicating completed changes.
+6. Execute every item through OpenSpec exploration, proposal and implementation, native Sinsekvo verification, and OpenSpec archival using native subagents with independently configured models and reasoning effort.
+7. Persist progress after each stage, check each completed item in `plan.md` immediately after confirmed archival, recover interrupted runs and avoid duplicating completed changes.
 8. List all non-archived plans with item counts and activity/completion dates; report detailed progress and final acceptance evidence; archive finished plans explicitly.
 
 ### 2.2 Non-goals for MVP
@@ -103,7 +103,7 @@ sinsekvo update
 
 The command must discover the previously initialized adapters, validate the existing configuration, compare asset checksums, refresh managed assets and remove only obsolete, unmodified managed assets. It must preserve existing model and effort settings, plans, prompts, archives, execution state and unrelated skills. Newly introduced optional configuration values are resolved from defaults without overwriting user choices; incompatible schema changes require an explicit migration. Locally modified managed assets are reported as conflicts and not silently overwritten. Updates must be refused while a plan is actively executing; interrupted runs retain their provenance and must be reconciled before resuming under updated skills. OpenSpec skills themselves are maintained separately by `openspec update`.
 
-When upgrading an older installation, remove the obsolete Sinsekvo resume skill and wrappers only if their recorded checksums match; report locally modified copies as conflicts. Do not install a resume skill in new projects. Render generated subagents again on every update, including when only `config.yaml` has changed. Report whether the current host session must be restarted or reloaded for changes to take effect.
+When upgrading an older installation, install the new native verification skill and worker, and remove obsolete managed `sinsekvo-openspec-verify` definitions only when their checksums match. For legacy JSON-based plans, do not silently rewrite approved plans during `update`: report the incompatible format and require an explicit conversion and review, preserving the original files and runtime evidence until item IDs, prompts, completed archives and approval are reconciled. A legacy plan must not execute until converted and re-approved. Remove the obsolete Sinsekvo resume skill and wrappers only if their recorded checksums match; report locally modified copies as conflicts. Do not install a resume skill in new projects. For legacy Markdown plans without completion checkboxes, report the old format and require explicit migration and review; derive checked states only from reconciled completion evidence, preserve existing content and IDs, and reapprove previously approved plans under the new digest rules. Do not silently rewrite plans during `update`. Render generated subagents again on every update, including when only `config.yaml` has changed. Report whether the current host session must be restarted or reloaded for changes to take effect.
 
 ### 3.2 Agent commands
 
@@ -150,10 +150,12 @@ flowchart TD
     C --> B[OpenSpec CLI adapter]
     S --> M[Model-aware native subagents]
     M --> O[Installed OpenSpec skills]
+    M --> W[Native Sinsekvo verify skill]
+    W --> R[Application source and tests]
     O --> B2[OpenSpec CLI]
     B --> F[OpenSpec artifacts]
     B2 --> F
-    O --> R[Application source and tests]
+    O --> R
     S --> R
 ```
 
@@ -172,7 +174,7 @@ flowchart TD
 
 OpenSpec's explore, propose and apply workflows are instructions used by an AI agent, not standalone shell commands. Sinsekvo must not pretend that calling `openspec apply` or sending a slash command to a shell performs agent reasoning.
 
-The Sinsekvo apply skill is the loop driver in MVP. For each stage it delegates to the named native subagent using the host's supported mechanism, passing the plan item, change ID, context paths and exit criteria. The subagent loads or invokes the corresponding installed OpenSpec skill using supported host facilities. Where nested skill invocation is unavailable, the subagent reads the relevant installed skill instructions and follows them. If the required instructions, model, effort or delegation capabilities are unavailable, execution blocks rather than bypassing OpenSpec or silently using the orchestrator's model.
+The Sinsekvo apply skill is the loop driver in MVP. For each stage it delegates to the named native subagent using the host's supported mechanism, passing the plan item, change ID, context paths and exit criteria (or initiative-wide context for final verification). For Explore, Propose, Apply and Archive, the subagent loads or invokes the corresponding installed OpenSpec skill using supported host facilities. For Verify (including final initiative verification), it loads Sinsekvo’s bundled `sinsekvo-verify` skill instead. Where nested skill invocation is unavailable, the subagent reads the relevant installed skill instructions and follows them. If the required instructions, model, effort or delegation capabilities are unavailable, execution blocks rather than bypassing the required workflow or silently using the orchestrator's model.
 
 The parent agent remains responsible for sequencing, state transitions and evaluating the returned evidence. It does not hand ownership of the entire initiative to a single worker. Workers run sequentially in the same project working tree and receive a fresh task context; the parent waits for completion and checks actual repository artifacts before starting the next stage.
 
@@ -190,7 +192,8 @@ The sequence can continue across agent turns or sessions using persisted state. 
 | CLI | Typer |
 | Runtime validation | Pydantic v2 |
 | Configuration | YAML, safe parsing with PyYAML |
-| Plan manifest and state | JSON, versioned schemas |
+| Canonical plan and inline prompts | Markdown, versioned heading/field grammar parsed with markdown-it-py and validated with Pydantic |
+| Runtime state and operational metadata | JSON / JSONL, versioned schemas; never a second canonical plan |
 | Human-readable artifacts | Markdown |
 | Tests | pytest and temporary repository integration tests |
 | Lint / formatting | Ruff |
@@ -201,17 +204,17 @@ Use a `src/` layout and a `sinsekvo` console entry point targeting `sinsekvo.cli
 
 ### 4.3 Native subagent routing (MVP)
 
-| OpenSpec stage | Default Claude model | Effort | Worker |
-| --- | --- | --- | --- |
-| Explore | `fable` | `high` | `sinsekvo-openspec-explore` |
-| Propose | `fable` | `high` | `sinsekvo-openspec-propose` |
-| Apply | `opus` | `medium` | `sinsekvo-openspec-apply` |
-| Verify | Inherits Apply | Inherits Apply | `sinsekvo-openspec-verify` |
-| Archive | `opus` | `medium` | `sinsekvo-openspec-archive` |
+| Stage | Skill owner | Default Claude model | Effort | Worker |
+| --- | --- | --- | --- | --- |
+| Explore | OpenSpec | `fable` | `high` | `sinsekvo-openspec-explore` |
+| Propose | OpenSpec | `fable` | `high` | `sinsekvo-openspec-propose` |
+| Apply | OpenSpec | `opus` | `medium` | `sinsekvo-openspec-apply` |
+| Verify | Sinsekvo | `fable` | `high` | `sinsekvo-verify` |
+| Archive | OpenSpec | `opus` | `medium` | `sinsekvo-openspec-archive` |
 
-Verification is retained from the original lifecycle; it is independently overridable, but defaults to the Apply configuration because no separate verification model was specified. Initiative-level Explore and Propose run in the current parent agent unless separate initiative routing is introduced later. The parent agent's model is not changed by the stage configuration.
+Verification is a native Sinsekvo workflow with independent model and effort settings under `verification`. Both per-item and final initiative verification default to Fable/high and never inherit Apply settings. No OpenSpec verify skill is required or invoked. Initiative-level Explore and Propose run in the current parent agent unless separate initiative routing is introduced later. The parent agent's model is not changed by the stage configuration.
 
-The Claude Code adapter renders `.claude/agents/sinsekvo-openspec-<stage>.md` files with explicit `model` and `effort` frontmatter. For example:
+The Claude Code adapter renders `.claude/agents/sinsekvo-openspec-<stage>.md` for the four OpenSpec stages and `.claude/agents/sinsekvo-verify.md` for native verification, all with explicit `model` and `effort` frontmatter. For example:
 
 ```markdown
 ---
@@ -226,7 +229,7 @@ installed OpenSpec explore skill. Do not edit application code or create a chang
 Return findings, risks, scope conflicts and references to persisted evidence.
 ```
 
-The Propose worker writes only its owned OpenSpec proposal artifacts; Apply edits application source and tests within scope; Verify reviews the actual implementation; Archive performs only the owned upstream archive and expected spec merge. Workers must obey the host's permissions and report material decisions to the parent rather than independently expanding the approved scope.
+The Propose worker writes only its owned OpenSpec proposal artifacts; Apply edits application source and tests within scope; Verify independently reviews the actual implementation and runs checks without modifying application code or OpenSpec artifacts; Archive performs only the owned upstream archive and expected spec merge. Workers must obey the host's permissions and report material decisions to the parent rather than independently expanding the approved scope.
 
 The YAML file is the source of truth. `init` and `update` render definitions; before every Apply invocation, including continuation, the CLI checks generated definitions against the active configuration and refuses stale definitions until synchronized. If the installed host supports safe per-invocation settings, an adapter may use those instead, but the effective settings must still match the approved run configuration. Model aliases remain host-resolved rather than hardcoded to dated model IDs. Full model IDs can be configured where supported. Codex requires its own compatible model mappings; Claude aliases must not be sent to Codex. The initial default configuration targets Claude Code.
 
@@ -248,14 +251,8 @@ my-project/
 │   │   └── organization-permissions/
 │   │       ├── exploration.md
 │   │       ├── proposal.md
-│   │       ├── plan.md
-│   │       ├── plan.json
-│   │       ├── metadata.json          # durable activity/completion metadata
-│   │       ├── prompts/
-│   │       │   ├── 001-organization-model.md
-│   │       │   ├── 002-memberships.md
-│   │       │   ├── 003-permissions.md
-│   │       │   └── 004-admin-interface.md
+│   │       ├── plan.md                # canonical plan and all inline prompts
+│   │       ├── metadata.json          # durable activity/completion metadata only
 │   │       └── report.md             # created at completion
 │   ├── archive/
 │   └── .runtime/
@@ -270,9 +267,10 @@ my-project/
 │   │   ├── sinsekvo-openspec-explore.md
 │   │   ├── sinsekvo-openspec-propose.md
 │   │   ├── sinsekvo-openspec-apply.md
-│   │   ├── sinsekvo-openspec-verify.md
+│   │   ├── sinsekvo-verify.md
 │   │   └── sinsekvo-openspec-archive.md
 │   └── skills/
+│       └── sinsekvo-verify/SKILL.md   # native verification; other skills omitted
 └── .agents/
     └── skills/                       # shared discovery, where supported
 ```
@@ -298,9 +296,7 @@ Exploration must not change application code or create low-level OpenSpec change
 The agent creates:
 
 - `proposal.md`: why, scope, non-goals, approach, architecture decisions, risks and initiative acceptance criteria.
-- `plan.json`: canonical structured plan with item order, dependency IDs and prompt paths.
-- `plan.md`: generated human-readable projection of the manifest for review.
-- `prompts/*.md`: individual actionable OpenSpec prompts.
+- `plan.md`: the canonical, human-readable Markdown document containing ordered items, stable IDs, dependencies, acceptance criteria, one initially unchecked completion checkbox and an inline fenced `text` prompt for each item. No JSON plan or separate prompt files are generated.
 
 A plan item must be cohesive, small enough to verify independently, ordered after its dependencies, and capable of completing its own OpenSpec lifecycle. Avoid artificially splitting tightly coupled changes that cannot safely be delivered independently. Explicitly identify migration, compatibility, security and integration risks.
 
@@ -308,9 +304,9 @@ No OpenSpec change is created and no application code is modified while proposin
 
 ### 6.3 Apply
 
-The developer invokes `apply` for a specific plan. The agent displays the plan revision, item count and material risks; invoking apply authorizes the reviewed revision when unambiguous. Any unreviewed or modified plan requires explicit confirmation. No separate approval is needed for routine in-scope items.
+The developer invokes `apply` for a specific plan. The agent displays the plan revision, item count and material risks; invoking apply authorizes the reviewed revision when unambiguous. Any unreviewed or substantively modified plan requires explicit confirmation; validated completion-checkbox transitions do not require reapproval. No separate approval is needed for routine in-scope items.
 
-The skill runs preflight checks, acquires the repository lock, validates or records approval of the exact plan content, and reconciles existing state before selecting work. The same Apply entry point handles both new and previously started plans. All dependencies must already be successfully archived. The next item is not started until the current item is archived and its evidence is recorded.
+The skill runs preflight checks, acquires the repository lock, validates or records approval of the exact plan content, and reconciles existing state before selecting work. The same Apply entry point handles both new and previously started plans. All dependencies must already be successfully archived. The next item is not started until the current item is archived, its evidence is recorded and its completion checkbox in `plan.md` is checked.
 
 Each iteration performs the lifecycle described in Section 7 using the stage-specific subagents from Section 4.3. At run start, persist a snapshot/digest of the effective model routing and managed skill versions. A changed routing configuration or skill version during recovery requires explicit acknowledgement and reconciliation before continuing; it never silently rewrites prior execution provenance. The loop ends only when all items finish, a gate fails, the user stops the run, or the agent session is interrupted.
 
@@ -349,16 +345,17 @@ flowchart TD
     E --> P[OpenSpec propose / Fable high]
     P --> V[Validate proposal and scope]
     V --> A[OpenSpec apply / Opus medium]
-    A --> T[Verify / inherits Apply by default]
+    A --> T[Sinsekvo verify / Fable high]
     T --> H[OpenSpec archive / Opus medium]
-    H --> C[Confirm archive and persist completion]
+    H --> C[Confirm archive, persist completion and tick plan checkbox]
     C --> Q{More items?}
     Q -- Yes --> N
-    Q -- No --> F[Verify initiative and report]
+    Q -- No --> F[Sinsekvo final verify / Fable high]
+    T -- Repairable findings --> A
     E -. blocker .-> B[Persist blocker and stop]
     V -. invalid .-> B
     A -. failure .-> B
-    T -. failed checks .-> B
+    T -. unrepairable or exhausted .-> B
     H -. archive failure .-> B
 ```
 
@@ -369,11 +366,11 @@ flowchart TD
 | Explore | Read item's prompt, global decisions, current source/specs and earlier outcomes; follow OpenSpec exploration instructions | Exploration evidence recorded; no unresolved material scope conflict |
 | Propose | Follow OpenSpec proposal skill; create one explicitly named, plan-owned change | Required upstream artifacts ready; structural validation passes; proposal matches approved scope |
 | Apply | Follow OpenSpec implementation skill; work on the assigned change only | All required OpenSpec tasks complete; no unresolved implementation blockers |
-| Verify | Run targeted tests, required configured checks and review actual code against requirements | All applicable checks succeed; acceptance criteria have evidence; no unresolved material issues |
+| Verify | Delegate to native `sinsekvo-verify` skill; independently review code and run targeted tests and configured checks | All applicable checks succeed; acceptance criteria have evidence; no unresolved material issues |
 | Archive | Follow OpenSpec archive instructions and sync semantics appropriate to the installed version | Unique expected archive exists, active change absent, spec updates confirmed where applicable |
-| Complete | Persist archive reference, verification evidence and event; release item ownership | State reconciles with repository; only then select next item |
+| Complete | Persist archive reference, verification evidence and event; update the item checkbox from `[ ]` to `[x]` in `plan.md`; release item ownership | State, checkbox and archive reconcile; only then select next item |
 
-Use the OpenSpec verify skill when installed. Otherwise the Sinsekvo skill performs the semantic review and runs configured tests; structural validation alone does not establish implementation correctness. Spec-free changes must use the upstream-supported mechanism when available and must not silently skip required deltas.
+Always use the bundled Sinsekvo verification skill, never an OpenSpec verify skill. Structural OpenSpec CLI validation is an input to verification, not a substitute for semantic review or tests. See Section 13 for the verification contract. Spec-free changes must use the upstream-supported mechanism when available and must not silently skip required deltas.
 
 Before every item, refresh relevant repository context and upstream specifications. Do not generate all detailed OpenSpec proposals at the beginning: later proposals must incorporate actual earlier changes.
 
@@ -388,91 +385,106 @@ Before every item, refresh relevant repository context and upstream specificatio
 
 ## 8. Plan data contract
 
-`plan.json` is canonical for identity, execution order, dependency graph and acceptance checks. `plan.md` is a generated presentation of the same data. The proposal and item prompt files are canonical for their narrative content. Do not parse a Markdown checklist to decide what runs next.
+`plan.md` is the sole canonical implementation plan. It is a normal human-readable Markdown document that a developer can inspect, edit and approve directly. It includes all execution items and their prompts in order; no `plan.json`, JSON plan mirror, generated presentation or separate prompt directory is required. JSON remains permitted for runtime checkpoints, timestamps, evidence, installer manifests and transient CLI output, not for the plan itself.
 
-Example `plan.json`:
+### 8.1 Canonical Markdown example
 
-```json
-{
-  "schemaVersion": 1,
-  "id": "organization-permissions",
-  "revision": 1,
-  "title": "Organization-based permissions",
-  "goal": "Isolate data and actions by organization membership.",
-  "proposal": "proposal.md",
-  "acceptanceCriteria": [
-    "Users cannot access resources in another organization.",
-    "Organization administrators can manage memberships.",
-    "Existing single-organization workflows continue to work."
-  ],
-  "items": [
-    {
-      "id": "001",
-      "title": "Organization data model",
-      "changeId": "sv-organization-permissions-001-org-model",
-      "prompt": "prompts/001-organization-model.md",
-      "dependsOn": [],
-      "acceptanceCriteria": ["Organization migrations pass"]
-    },
-    {
-      "id": "002",
-      "title": "Membership and authorization",
-      "changeId": "sv-organization-permissions-002-memberships",
-      "prompt": "prompts/002-memberships.md",
-      "dependsOn": ["001"],
-      "acceptanceCriteria": ["Cross-organization access is denied"]
-    }
-  ]
-}
-```
+The following is a complete illustrative `sinsekvo/plans/organization-permissions/plan.md`. The outer four-backtick fence is documentation only; the actual file starts with the title. Each item contains exactly one completion checkbox and one prompt fenced with three backticks and the `text` language identifier. This example shows item 001 already completed and item 002 still pending; newly proposed plans have all boxes unchecked.
 
-### 8.1 Validation requirements
+````markdown
+# Organization-based permissions
 
-- Supported schema version; nonempty goal, title, acceptance criteria and items.
-- Plan ID and change IDs must be safe slugs within upstream naming constraints. Item IDs and change IDs must be unique; change IDs are persisted, not regenerated when Apply continues an existing plan.
-- Dependencies reference existing items and must precede the dependent item in manifest order; cycles and forward dependencies are invalid.
-- All referenced files exist within the plan directory. Reject path traversal and symlink escapes.
-- Prompt files are nonempty; each item has measurable acceptance criteria.
-- Every change ID is unique across known Sinsekvo plans and must not collide with an unrelated active or archived OpenSpec change.
-- `plan.md` must be regenerated from validated manifest content before approval.
-- Compute a SHA-256 digest over a canonical manifest serialization plus the exact bytes of the referenced proposal and prompts (using unambiguous path/length framing). Any semantic input used to authorize execution must be included. Store the digest and revision at approval; exclude runtime evidence and generated `plan.md`.
+- Plan ID: organization-permissions
+- Schema version: 2
+- Revision: 1
 
-### 8.2 Prompt template
+## Goal
 
-```markdown
-# Item 001 — Organization data model
-
-## Objective
-Introduce the minimal data model required for organizations.
-
-## Context
-- Initiative: organization-permissions
-- Change ID: sv-organization-permissions-001-org-model
-- Follow the initiative proposal and existing repository conventions.
-
-## Requirements
-- Add an Organization entity and required integrity constraints.
-- Provide safe forward migrations for existing installations.
-
-## Out of scope
-- Role checks, membership endpoints and administration UI.
-
-## Dependencies
-None.
-
-## Constraints
-- Preserve existing application behavior.
-- Do not introduce unrelated refactoring.
+Isolate data and actions by organization membership while preserving existing workflows.
 
 ## Acceptance criteria
+
+- Users cannot access resources in another organization.
+- Organization administrators can manage memberships.
+- Existing single-organization workflows continue to work.
+
+## Items
+
+### 001 — Organization data model
+
+- [x] Complete
+- Change ID: sv-organization-permissions-001-org-model
+- Depends on: none
+
+#### Acceptance criteria
+
 - Migrations run successfully on a representative local test database.
 - Model and integrity tests pass.
 
-## Verification
-Run the relevant existing test suite and inspect migration behavior.
+#### Prompt
+
+```text
+Introduce the minimal data model required for organizations.
+
+Requirements:
+- Add an Organization entity and required integrity constraints.
+- Provide safe forward migrations for existing installations.
+
+Constraints:
+- Preserve existing application behavior.
+- Do not implement role checks, membership endpoints or administration UI.
+- Follow existing repository conventions.
+
+Run relevant tests and inspect migration behavior.
 ```
 
-Sinsekvo prompts express what needs to change and why, with explicit boundaries. Detailed design, spec deltas and implementation tasks belong to the OpenSpec proposal produced during execution.
+### 002 — Membership and authorization
+
+- [ ] Complete
+- Change ID: sv-organization-permissions-002-memberships
+- Depends on: 001
+
+#### Acceptance criteria
+
+- Cross-organization access is denied.
+- Membership management is restricted to organization administrators.
+
+#### Prompt
+
+```text
+Implement organization membership and authorization using the existing
+Organization model. Inspect the current code and specifications before
+proposing changes. Enforce organization isolation and restrict membership
+management to authorized administrators. Add tests for allowed and denied
+operations. Do not implement the administration UI in this change.
+```
+````
+
+### 8.2 Parsing and validation requirements
+
+Use a Markdown token parser (proposed: markdown-it-py with CommonMark) and Pydantic models for in-memory validation. Do not infer the executable plan through LLM interpretation, regex over arbitrary Markdown, or checkbox state alone. Headings and lists inside fenced prompts are literal prompt content, not plan structure.
+
+- The document has one H1 title, followed by the three labeled metadata list entries shown above, then H2 `Goal`, `Acceptance criteria`, and `Items` sections in that order. Goal is nonempty Markdown prose; acceptance criteria are nonempty bullet lists.
+- Each direct H3 under `Items` uses `<item-id> — <title>` and contains exactly one top-level item completion line (`- [ ] Complete` or `- [x] Complete`), exactly one `Change ID` and `Depends on` list entry, followed by H4 `Acceptance criteria` and `Prompt` in that order. Dependencies are `none` or comma-separated item IDs; IDs are strings, including leading zeroes. The completion line is required immediately after the item heading (ignoring blank lines). Reject missing or duplicate completion lines and unsupported markers. Identify the exact source position through parsed Markdown tokens; checkbox-like content inside prompts or acceptance criteria is not an item completion marker.
+- Each Prompt section contains exactly one nonempty triple-backtick fenced block with info string `text` and no other substantive content. Pass the extracted prompt body verbatim (apart from the delimiter lines) to the stage worker; do not strip indentation, interpret Markdown within it, or interpolate shell variables. Reject a prompt containing a literal closing fence line that cannot be represented in the required format; the author must rephrase it.
+- Reject missing, duplicate, ambiguous, or unsupported required sections, fields, versions and item IDs rather than guessing. Allow blank lines and ordinary Markdown prose within Goal and criteria; preserve the authored file instead of reformatting it during execution; only the single validated checkbox character may be changed by normal completion updates.
+- Plan ID must match its directory name. Plan and change IDs must be safe slugs within upstream naming constraints. Item IDs and change IDs must be unique; change IDs are persisted, not regenerated when Apply continues.
+- Dependencies reference existing items and must precede the dependent item in document order; cycles and forward dependencies are invalid. Each item must have measurable acceptance criteria. Change IDs must not collide with another known plan or an unrelated active or archived OpenSpec change.
+- `proposal.md` and `exploration.md` remain human-readable companion documents. All referenced files must stay within the plan directory; reject path traversal and symlink escapes. Any companion input used to authorize execution must be included in the approval digest.
+- Compute a SHA-256 digest over the exact bytes of `plan.md` with only the validated item completion marker characters normalized to a space (`[ ]`), plus the exact bytes of the approved `proposal.md` and any other approved companion inputs, with unambiguous path/length framing. Store the digest, digest algorithm/version and plan revision at approval. Runtime evidence and metadata are excluded. Any other edit to approved input bytes, even formatting or a checkbox-like string inside a prompt, requires review and re-approval. A checkbox-only edit never authorizes or proves completion: reconcile it against evidence. Completed item definitions (including prompt text, dependencies and criteria) cannot be altered; use new corrective items instead.
+
+### 8.3 Prompt handling
+
+Sinsekvo prompts express what needs to change and why, with explicit boundaries. Detailed design, spec deltas and implementation tasks belong to the OpenSpec proposal produced during execution. The CLI exposes the selected item's prompt text, stable ID, change ID, dependencies and acceptance criteria through `run context`; an agent may also read the canonical Markdown directly. Do not maintain a separate persisted prompt copy. Execution evidence is tracked separately; verified completion is also reflected directly in the Markdown checklist.
+
+### 8.4 Completion checkbox lifecycle
+
+- Every newly proposed item starts with `- [ ] Complete`. The box remains unchecked throughout Explore, Propose, Apply, Verify and Archive, including failed or interrupted attempts.
+- The Apply orchestrator invokes the deterministic CLI completion transition after the archive succeeds. The CLI confirms the expected owned OpenSpec archive, absence of the active change, applicable spec updates, and successful verification evidence before persisting completion and changing the specific item line to `- [x] Complete`.
+- Perform the update under the repository lock, using an atomic same-filesystem replacement of `plan.md`. Re-read and validate the approved content and target item before writing; detect unexpected external edits and block rather than overwrite them. Preserve every other byte, including inline prompt content, formatting and line endings. Do not reformat the document or increment its revision for a progress-only change.
+- Persist completion intent and evidence before updating the checkbox. A crash between archive, checkpoint, event and Markdown writes must be recoverable by the next Apply. Reconcile a missing checkmark when trustworthy completion evidence exists, without repeating implementation or archival; finish pending bookkeeping before dispatching another item.
+- A manually checked box without supporting evidence is a discrepancy, not permission to skip work. A manually unchecked completed item must not be reimplemented; restore the checkmark under the lock when completion evidence is consistent. Block on ambiguous evidence and report the discrepancy. `list` and `status` remain read-only and report inconsistencies rather than silently repairing files.
+- The plan may have every box checked before final initiative verification succeeds. In that case the items remain checked, but the initiative is not yet complete; add approved corrective items with unchecked boxes if necessary. Preserve all checkmarks when archiving the initiative.
 
 ## 9. State machine and persistence
 
@@ -489,7 +501,7 @@ EXPLORING -> PROPOSED -> APPROVED -> RUNNING -> COMPLETED -> ARCHIVED
 
 ### 9.2 Item state
 
-Persist `status` (`pending`, `running`, `blocked`, `completed`) separately from `stage` (`explore`, `propose`, `apply`, `verify`, `archive`, `done`). Persist stage attempts and checkpoints as separate records. A blocked item retains the failing stage. Transitions must pass through the CLI; direct ad hoc edits to runtime state are unsupported.
+Persist `status` (`pending`, `running`, `blocked`, `completed`) separately from `stage` (`explore`, `propose`, `apply`, `verify`, `archive`, `done`). Persist stage attempts and checkpoints as separate records. A blocked item retains the failing stage. A repairable Verify failure may transition back to Apply for the same item only, invalidating the failed/stale verification evidence; the next transition to Archive requires a fresh passed Verify checkpoint. Transitions must pass through the CLI; direct ad hoc edits to runtime state are unsupported.
 
 Example runtime state (abbreviated):
 
@@ -526,7 +538,7 @@ Example runtime state (abbreviated):
 
 ### 9.2.1 Listing metadata
 
-Initialize plan creation metadata on the first persisted exploration or proposal, even before execution starts. Keep `createdAt` immutable, advance `updatedAt` on meaningful persisted plan or execution transitions, and set `completedAt` exactly when final acceptance is recorded. Keep a versioned `metadata.json` alongside plan documents for durable creation, proposal revision activity and final completion information. Runtime state is authoritative for local execution progress; the CLI reconciles metadata with the authoritative transition/checkpoint after interrupted writes, and read-only listing reports uncertainty rather than performing repairs. Metadata is not an approval input and must not affect the plan digest. Preserve it when archiving. A completion record references the accepted plan digest and final report; it is written only after verified final acceptance. When runtime evidence is unavailable, the listing may use a matching durable completion record for completed plans; other progress is unknown unless supported by evidence. Do not claim a new clone's missing runtime state represents zero completed items.
+Initialize plan creation metadata on the first persisted exploration or proposal, even before execution starts. Keep `createdAt` immutable, advance `updatedAt` on meaningful persisted plan or execution transitions, and set `completedAt` exactly when final acceptance is recorded. Keep a versioned `metadata.json` alongside plan documents for durable creation, proposal revision activity and final completion information. Runtime evidence is authoritative for local execution progress; the Markdown checkbox is its human-readable projection, not independent authorization to skip work; the CLI reconciles metadata with the authoritative transition/checkpoint after interrupted writes, and read-only listing reports uncertainty rather than performing repairs. Metadata is not an approval input and must not affect the plan digest. Preserve it when archiving. A completion record references the accepted plan digest and final report; it is written only after verified final acceptance. When runtime evidence is unavailable, the listing may use a matching durable completion record for completed plans; other progress is unknown unless supported by evidence. Do not claim a new clone's missing runtime state represents zero completed items.
 
 ### 9.3 Atomicity and locking
 
@@ -536,7 +548,7 @@ Initialize plan creation metadata on the first persisted exploration or proposal
 - Write state via temporary file and atomic rename on the same filesystem; flush when supported. Maintain a monotonically increasing state revision and include it in transition requests to reject stale writes.
 - Store append-only JSONL events with event IDs and state revision. State and event log are not one atomic filesystem transaction; reconcile interrupted writes using a persisted transition ID and regenerate a missing event from authoritative state if necessary.
 - Record intent before invoking a mutating upstream operation, then verify its observed outcome before advancing the checkpoint.
-- Do not assume filesystem state, agent side effects and OpenSpec archive are one transaction. Recovery must inspect both upstream artifacts and persisted intent.
+- Do not assume filesystem state, agent side effects, Markdown checkbox updates and OpenSpec archive are one transaction. Recovery must inspect both upstream artifacts and persisted intent.
 
 ### 9.4 Recovery rules
 
@@ -549,7 +561,9 @@ Initialize plan creation metadata on the first persisted exploration or proposal
 | Both active and archived copies exist | Block; require explicit resolution |
 | Expected change missing after creation | Block; do not silently create a replacement |
 | Unknown or duplicate archive matches | Block; never infer completion from an ambiguous name |
-| Approved manifest changed | Stop; invalidate approval and request review |
+| Approved Markdown plan content (excluding validated checkbox markers) or companion input changed | Stop; invalidate approval and request review |
+| Completed checkpoint and valid archive exist, checkbox unchecked | Check the box under the run lock; never reimplement the item |
+| Checkbox checked without reconciled completion evidence | Block or reconcile from independently trustworthy evidence; never skip work on the checkbox alone |
 | Runtime state missing | Reconstruct only evidence-backed state; otherwise block for manual reconciliation |
 | Verification failed or evidence became stale | Return to verification or in-scope implementation; never archive automatically |
 
@@ -568,7 +582,6 @@ sinsekvo doctor --json
 sinsekvo list                          # all non-archived plans
 sinsekvo list --json                    # same plans, structured output
 sinsekvo plan validate <plan-id> --json
-sinsekvo plan render <plan-id>
 sinsekvo plan approve <plan-id> --digest <sha256>
 sinsekvo status <plan-id> --json
 sinsekvo run start <plan-id> --json
@@ -584,7 +597,7 @@ sinsekvo run recover <plan-id>           # internal recovery helper; Apply invok
 sinsekvo archive <plan-id>
 ```
 
-`run next` returns the next eligible item and stage, resolved worker name, requested model and effort, or a terminal/blocked disposition. It does not call an AI model. `run context` returns prompt paths, approved initiative context, prior outcomes, upstream change identity and relevant verification requirements. The transition command checks permitted edges, evidence, approval digest, ownership and upstream state before modifying progress. `run reconcile` reports drift by default; recovery mutations require an explicit run lock and confirmation when ambiguous. The agent Status and Apply skills wrap these operations. `run start` is a start-or-continue operation: it must never reset existing state, completed items, attempt counts or approval history. Apply uses reconciliation and recovery helpers automatically; these are low-level CLI operations, not separate agent workflows.
+`run next` returns the next eligible item and stage, resolved worker name, requested model and effort, or a terminal/blocked disposition. It does not call an AI model. `run context` returns the exact extracted inline prompt text, canonical Markdown path, item criteria, approved initiative context, prior outcomes, upstream change identity and relevant verification requirements. The transition command checks permitted edges, evidence, approval digest, ownership and upstream state before modifying progress; its item completion path also atomically ticks the corresponding Markdown checkbox and reconciles interrupted writes before advancing. `run reconcile` reports drift by default; recovery mutations require an explicit run lock and confirmation when ambiguous. The agent Status and Apply skills wrap these operations. `run start` is a start-or-continue operation: it must never reset existing state, completed items, attempt counts or approval history. Apply uses reconciliation and recovery helpers automatically; these are low-level CLI operations, not separate agent workflows.
 
 All mutating commands must use the common lock protocol, including approval, plan changes and archival. `--json` produces one versioned JSON object on stdout, with diagnostics on stderr. No interactive input is required when all necessary explicit arguments are provided, except intentionally confirmed recovery actions.
 
@@ -606,11 +619,11 @@ Plans:
 ```
 
 - Discover plans under `sinsekvo/plans/`. Exclude plans moved to `sinsekvo/archive/` and any plan with a reconciled archived status. Include completed initiatives until they are explicitly archived (or archived by an explicitly enabled automatic archival policy).
-- For incomplete plans, display the plan ID, verified completed item count / total item count, and time since last meaningful activity. Count an item only after its OpenSpec archive and completion checkpoint are confirmed; do not count individual OpenSpec task checkboxes.
+- For incomplete plans, display the plan ID, verified completed item count / total item count, and time since last meaningful activity. Count completed plan items from their confirmed completion evidence and matching Markdown checkboxes; do not count individual OpenSpec task checkboxes or trust unverified plan checkmarks. If the projection is temporarily inconsistent, report the discrepancy rather than a misleading count.
 - Show `✓ Complete` and the actual initiative completion date only after all item archives and final acceptance are confirmed. If all items are done but final acceptance is pending or failed, show the item fraction and a concise verification/blocked indicator, not `Complete`.
 - Store timestamps as timezone-aware UTC ISO 8601 strings. Use the local timezone for display. Relative time is based on `updatedAt` (creation if there has been no later activity): e.g. `just now`, `12m ago`, `3h ago`, `2d ago`. Completed dates use `D/M/YYYY`. Reading a plan, listing it, heartbeats, and no-op Apply calls do not change activity timestamps.
 - Sort incomplete plans first by descending activity time, then completed plans by descending completion time; break ties by plan ID. Align columns dynamically, with no truncation of IDs in ordinary terminal output. Provide an ASCII fallback for terminals that cannot encode the check mark.
-- Include exploration-only drafts if present (`Exploring`, with no invented item total). If a manifest is invalid or runtime progress cannot be safely determined, display a concise invalid/unknown indicator instead of inventing progress. Do not silently drop such a plan. The detailed status command can explain the issue.
+- Include exploration-only drafts if present (`Exploring`, with no invented item total). If a Markdown plan is invalid or runtime progress cannot be safely determined, display a concise invalid/unknown indicator instead of inventing progress. Do not silently drop such a plan. The detailed status command can explain the issue.
 - If no non-archived plans exist, print `No plans found.` and exit successfully. Read-only listing must not acquire an exclusive execution lock or mutate progress; use atomic snapshots and report uncertainty if concurrent archival makes a row inconsistent.
 
 `sinsekvo list --json` returns the same scope and ordering without terminal formatting. Return a versioned object with a `plans` array. Each entry contains `id`, `status`, `completedItems`, `totalItems`, `createdAt`, `updatedAt`, `completedAt`, and an optional diagnostic. Counts and dates are nullable when unknown; `completedAt` is null until acceptance succeeds. Machine-readable timestamps are UTC, not relative strings.
@@ -632,7 +645,7 @@ Plans:
 }
 ```
 
-Listing uses validated manifests, atomic runtime snapshots and durable completion metadata. It must not infer progress solely from directory modification times or agent assertions. No network access or AI execution is required.
+Listing uses validated Markdown plans (including item checkboxes), atomic runtime snapshots and durable completion metadata. It must not infer progress solely from directory modification times or agent assertions. No network access or AI execution is required.
 
 ## 11. OpenSpec integration
 
@@ -647,6 +660,7 @@ The MVP targets a normal repository-local OpenSpec installation using its core w
 | Inspect tasks | `openspec instructions apply --change <id> --json` and relevant task artifacts |
 | Implement | Installed OpenSpec apply skill |
 | Validate | `openspec validate <id> --type change --strict --json` |
+| Verify | Native Sinsekvo skill and configured project checks; OpenSpec structural validation used as evidence, not an upstream verify skill |
 | Archive | Installed archive skill and upstream archive operation |
 | Reconcile | Inspect active changes, archive artifacts and relevant base specs |
 
@@ -689,10 +703,6 @@ openspec:
     archive:
       model: opus
       effort: medium
-    # Optional: verify inherits apply when omitted.
-    # verify:
-    #   model: opus
-    #   effort: medium
 agent:
   provider: claude-code
   delegation: native-subagent
@@ -700,21 +710,54 @@ execution:
   max_attempts_per_stage: 2
   stop_on_failure: true
   allow_dirty_worktree: false
-  require_item_verification: true
   archive_plan_automatically: false
 verification:
+  model: fable
+  effort: high
   # Define project-specific executable and argument arrays after initialization.
   item_checks: []
   final_checks: []
 ```
 
-`openspec.models` defines the default model and reasoning effort for each OpenSpec stage. Explore, Propose, Apply and Archive are required in the resolved configuration; Verify inherits Apply when omitted. Each explicit stage entry must provide a non-empty `model` and valid `effort` supported by the selected provider. The Claude Code adapter validates known effort values (`low`, `medium`, `high`, `xhigh`, `max`) and checks the chosen model/provider pairing where discoverable. Unsupported or unavailable configurations are actionable errors, not an instruction to switch models. The configuration is project-local, contains no API secrets and is preserved by `init` and `update`.
+`openspec.models` defines the default model and reasoning effort for the four OpenSpec stages. Explore, Propose, Apply and Archive are required in the resolved configuration. `verification.model` and `verification.effort` independently configure the native verification worker for both item and final checks, defaulting to `fable` and `high` even when omitted. Verification never inherits Apply. Each resolved stage must provide a non-empty `model` and valid `effort` supported by the selected provider. The Claude Code adapter validates known effort values (`low`, `medium`, `high`, `xhigh`, `max`) and checks the chosen model/provider pairing where discoverable. Unsupported or unavailable configurations are actionable errors, not an instruction to switch models. The configuration is project-local, contains no API secrets and is preserved by `init` and `update`.
+
+When upgrading a pre-v0.4 installation, resolve missing verification settings to Fable/high. If a legacy explicit `openspec.models.verify` override is present, migrate it to `verification.model` and `verification.effort` with user acknowledgement; conflicting explicit values must be resolved rather than silently overwritten. Preserve the existing checks and all other model settings.
 
 After editing the YAML, run `sinsekvo update` to regenerate the managed agent files, then reload the agent session if necessary. `doctor --json` exposes resolved stages, configuration digest, installed asset versions and detectable model/effort override conflicts. For Codex, an explicit provider-specific mapping must be supplied before executing the workflows; default Claude model aliases cannot be reused as Codex model identifiers.
 
-Empty check arrays do not waive verification. The agent must identify relevant existing tests and record their commands/results, or block and request an explicit alternative when meaningful automated verification is unavailable. Verification commands are trusted project configuration approved by the developer, executed with explicit argument arrays rather than interpolated shell strings. Commands must not receive secrets from plan prompts or event logs. The default dirty-worktree restriction applies at initial start; after execution begins, owned code changes and plan artifacts are expected and must be reconciled, not automatically treated as an error. Repositories with pre-existing work can be explicitly approved after recording a baseline and assessing conflicts.
+Item and final verification are mandatory; no configuration flag disables them. Empty check arrays do not waive verification. The agent must identify relevant existing tests and record their commands/results, or block and request an explicit alternative when meaningful automated verification is unavailable. Verification commands are trusted project configuration approved by the developer, executed with explicit argument arrays rather than interpolated shell strings. Commands must not receive secrets from plan prompts or event logs. The default dirty-worktree restriction applies at initial start; after execution begins, owned code changes and plan artifacts are expected and must be reconciled, not automatically treated as an error. Repositories with pre-existing work can be explicitly approved after recording a baseline and assessing conflicts.
 
 ## 13. Verification and reporting
+
+### 13.1 Native verification skill
+
+Package and install `sinsekvo-verify/SKILL.md` as a first-class, versioned Sinsekvo skill. Apply delegates it to the generated `sinsekvo-verify` worker after each successful OpenSpec Apply stage and again for final initiative acceptance. It is an internal orchestration stage; a separate user command is not needed. Init, update and doctor must install, refresh and check this skill and its independent model routing. Do not look for, require or invoke an upstream verify skill.
+
+The item verifier receives the approved inline prompt, acceptance criteria, initiative context, exact change ID, OpenSpec proposal/design/spec/task artifacts, implementation diff or baseline and configured checks. The final verifier receives the approved plan, all item evidence and archives and the current repository. It independently:
+
+1. Checks completeness and scope against the approved prompt, OpenSpec requirements and actual implementation; task checkboxes alone do not prove correctness.
+2. Reviews the source diff and relevant unchanged code for correctness, regressions, edge cases, security, and architectural consistency.
+3. Maps every acceptance criterion and applicable spec scenario to observable evidence; runs the relevant tests and configured checks, records exact commands and results, and includes structural validation for active OpenSpec changes.
+4. Reports `passed`, `failed`, or `blocked` with evidence, severity, file references and actionable findings. Missing evidence, unavailable required checks, and unresolved material findings cannot be reported as passed.
+
+Verification must not edit application code, mark tasks or plan checkboxes complete, change specs, expand scope or archive changes. It may write verification evidence under the owned runtime directory and run permitted checks (including normal test-generated artifacts). The parent validates evidence and fingerprints before allowing Archive. For repairable item findings, return to the same owned OpenSpec Apply stage with the findings and then run fresh verification using the independent verification worker; both attempts are recorded and bounded by the retry policy. Stale evidence is invalidated. If correction requires scope expansion, or retries are exhausted, persist a blocker and stop. A failed final verification requires an approved corrective item if code changes are needed; it must not reopen archived changes implicitly.
+
+The installer renders the verification agent from its own configuration, for example:
+
+```markdown
+---
+name: sinsekvo-verify
+description: Independently verify a Sinsekvo item or completed initiative.
+model: fable
+effort: high
+---
+
+Read and follow the installed sinsekvo-verify skill. Review the approved
+requirements and actual implementation, run relevant checks and return
+structured findings and evidence. Do not modify application code or archive.
+```
+
+### 13.2 Evidence and reporting
 
 Per-item evidence records criteria-to-test mapping, exact commands, exit codes, timestamps, relevant artifact references, agent review conclusions, and a fingerprint of relevant source/spec/task inputs. Each stage attempt records its worker, requested model/effort, observable effective model/effort, skill version and configuration digest; unknown actual values remain explicitly unknown. Mechanical gates verify the presence and consistency of evidence; they cannot prove the agent's semantic conclusions are correct. Evidence is invalidated when relevant files change after verification. Archive-only movements and expected upstream spec merges are checked separately against the approved delta.
 
@@ -734,7 +777,7 @@ Progress: 2/4 items archived
 Next action: finish the owned OpenSpec change and verify acceptance.
 ```
 
-The final `report.md` includes the approved initiative revision, summary of outcomes, links/paths to every owned OpenSpec archive, check results, criterion coverage, deviations, unresolved non-blocking risks and any explicitly approved verification exceptions. It contains no secrets or unfiltered command output. Only a genuinely accepted initiative can be labeled completed.
+The final `report.md` includes the approved initiative revision, summary of outcomes, links/paths to every owned OpenSpec archive, check results, criterion coverage, deviations, unresolved non-blocking risks and any explicitly approved alternative verification evidence. It contains no secrets or unfiltered command output. Only a genuinely accepted initiative can be labeled completed.
 
 ## 14. Security and non-functional requirements
 
@@ -781,6 +824,7 @@ sinsekvo/
 │           │   ├── sinsekvo-explore/SKILL.md
 │           │   ├── sinsekvo-propose/SKILL.md
 │           │   ├── sinsekvo-apply/SKILL.md
+│           │   ├── sinsekvo-verify/SKILL.md
 │           │   ├── sinsekvo-status/SKILL.md
 │           │   └── sinsekvo-archive/SKILL.md
 │           ├── templates/
@@ -824,7 +868,7 @@ Package workflow assets and templates inside the Python wheel and sdist, accesse
 | AC-20 | Upgrade package and run `sinsekvo update` | Latest bundled skill versions installed; custom YAML and all plan data preserved |
 | AC-21 | Modify a managed skill manually | Update reports conflict; no silent overwrite |
 | AC-22 | Change stage model/effort in YAML | Stale definitions detected; update regenerates matching definitions |
-| AC-23 | Execute a multi-item plan using default Claude routing | Each item delegates Explore/Propose to Fable high, Apply/Archive to Opus medium, Verify to inherited Apply settings; requested and observable effective settings recorded |
+| AC-23 | Execute a multi-item plan using default Claude routing | Each item delegates Explore/Propose to Fable high, Apply/Archive to Opus medium, native Sinsekvo Verify to Fable high; requested and observable effective settings recorded |
 | AC-24 | Model unavailable or conflicting override detected | Stage blocked or explicit user-approved config revision required; no silent fallback |
 | AC-25 | Run update during active execution | Update refused without changing skills or state |
 | AC-26 | Run `update --check` and repeat unchanged update | Check is read-only; repeated update is idempotent |
@@ -837,8 +881,21 @@ Package workflow assets and templates inside the Python wheel and sdist, accesse
 | AC-33 | Apply after last archive but before final acceptance | Perform pending final checks; do not repeat any item; list shows fraction until accepted |
 | AC-34 | Apply a completed or archived plan | No new execution, implementation, or timestamp mutation; clear terminal result |
 | AC-35 | Upgrade a repository containing the obsolete managed resume skill | Update removes obsolete unmodified managed assets, reports conflicts for modified files; only Apply is needed for continuation |
+| AC-36 | Verify without any upstream verify skill | Native skill runs in Fable/high subagent; archival requires successful evidence |
+| AC-37 | Configure Apply and Verify with different settings, or omit verification settings | Routing remains independent; omitted verification settings resolve to Fable/high |
+| AC-38 | Verification finds an implementation defect | Same owned change returns to Apply; fresh verification required; bounded retry or blocker; no premature archive |
+| AC-39 | Propose and approve a Markdown plan with inline `text` prompts | No JSON plan or separate prompt files; deterministic item order and exact prompt extraction; non-checkbox edits invalidate approval |
+| AC-40 | Prompt contains headings, bullets and apparent metadata | Parser treats fenced content as literal prompt text; rejects malformed or duplicate structural fields outside the fence |
+| AC-41 | Final initiative verification after all archives | Native verifier uses independent configuration; failed acceptance prevents plan completion |
+| AC-42 | Propose a new Markdown plan with multiple items | Exactly one unchecked completion checkbox per item; invalid or duplicate markers rejected |
+| AC-43 | Complete a verified item and confirm its OpenSpec archive | Only that item is checked in `plan.md`; remaining items unchecked; approval digest and revision unchanged; next item starts only after reconciliation |
+| AC-44 | Verify or archive fails, or interruption occurs before archive confirmation | Item remains unchecked and is not counted complete |
+| AC-45 | Kill execution after archive/checkpoint but before checkbox write | Next Apply reconciles and checks the item without repeating implementation or archival |
+| AC-46 | Manually check an unfinished item or uncheck a completed item | No unsupported completion or duplicate execution; reconcile or block; list/status report drift without writing |
+| AC-47 | Edit a prompt containing `- [ ] Complete`, change a title, or edit other approved text | Actual prompt/content edits invalidate approval; only recognized structural checkbox characters are excluded from digest |
+| AC-48 | All item boxes checked but final verification fails | Plan remains non-complete; list shows item fraction and blocker; approved corrective items start unchecked |
 
-Unit tests cover schemas, ordering, digests, lock behavior, state transitions and reconciliation. Integration tests use temporary Git repositories and a controlled fake OpenSpec CLI for failure injection. Contract tests use a pinned real OpenSpec release for CLI behavior, artifact checks and archive semantics. End-to-end agent smoke tests in Claude Code verify actual skill discovery, native subagent model/effort routing, multi-item execution and recovery; Codex must pass equivalent tests before being advertised as supported; simulated agent results alone do not satisfy these tests. No AI API key is required for the deterministic test suite.
+Unit tests cover Markdown grammar, precise checkbox source positions and byte preservation, checkbox-normalized approval digests, crash recovery and prompt preservation, schemas, ordering, digests, lock behavior, state transitions and reconciliation. Integration tests use temporary Git repositories and a controlled fake OpenSpec CLI for failure injection. Contract tests use a pinned real OpenSpec release for CLI behavior, artifact checks and archive semantics. End-to-end agent smoke tests in Claude Code verify actual skill discovery, native subagent model/effort routing, multi-item execution and recovery; Codex must pass equivalent tests before being advertised as supported; simulated agent results alone do not satisfy these tests. No AI API key is required for the deterministic test suite.
 
 ## 17. Implementation roadmap
 
@@ -848,12 +905,12 @@ Sinsekvo itself can be developed incrementally using OpenSpec. Suggested initial
 | --- | --- | --- |
 | 1 | `bootstrap-cli` | Python package, uv, Typer, Pydantic schemas and pytest infrastructure |
 | 2 | `initialize-project` | Idempotent initialization, configuration, OpenSpec discovery and doctor |
-| 3 | `manage-initiative-plans` | Plan/prompt validation, rendering, revision tracking and approval digests |
-| 4 | `manage-execution-state` | State machine, repository locking, checkpoints, evidence and events |
+| 3 | `manage-initiative-plans` | Canonical Markdown parser, item checkboxes, inline prompt extraction, validation, revision tracking and checkbox-normalized approval digests |
+| 4 | `manage-execution-state` | State machine, repository locking, checkpoints, evidence, atomic checkbox updates and events |
 | 5 | `integrate-openspec` | Versioned adapter, change ownership, upstream inspection and reconciliation |
 | 6 | `install-agent-skills` | Versioned assets, init/update synchronization, manifests, Claude Code installer and explore/propose skills |
 | 7 | `configure-subagents` | YAML stage routing, Claude subagent templates, provider capability checks and model provenance |
-| 8 | `orchestrate-implementation` | Apply loop, stage gates, verification and sequential archival |
+| 8 | `orchestrate-implementation` | Apply loop, native verification skill, repair/reverify gates and sequential archival |
 | 9 | `recover-and-report` | List, status, automatic Apply continuation, stale-lock recovery, final acceptance and plan archive |
 | 10 | `release-mvp` | Real upstream and Claude Code smoke tests, documentation and PyPI packaging |
 | 11 | `support-codex` | Provider-specific model mapping, installer and equivalent agent smoke tests |
@@ -873,9 +930,11 @@ Possible post-MVP work: dynamic model routing, opt-in escalation on failures, ad
 | License | MIT, pending owner decision |
 | Supported upstream versions | Determine and pin a tested OpenSpec release before implementation |
 | Agent compatibility | Claude Code first; Codex adapter with explicit compatible models; confirm exact host version and invocation behavior |
-| OpenSpec stage models | Decided: Fable/high for Explore and Propose; Opus/medium for Apply and Archive; Verify inherits Apply unless overridden |
+| OpenSpec stage models | Decided: Fable/high for Explore and Propose; Opus/medium for Apply and Archive |
+| Native verification | Decided: Sinsekvo-owned skill with independent Fable/high defaults for item and final verification |
+| Plan format | Decided: canonical human-readable Markdown with per-item completion checkboxes and inline triple-backtick `text` prompts; JSON only for operational state and outputs |
 | Skill update semantics | Latest assets bundled in installed release; `uv tool upgrade sinsekvo` fetches latest package; `sinsekvo update` synchronizes project |
-| Approval | One reviewed plan revision authorizes its scoped changes; re-approval on revision |
+| Approval | One reviewed plan revision authorizes its scoped changes; re-approval on content revision, not evidence-backed checkbox updates |
 | Execution | Current host agent session drives loop using native subagents; Apply starts or continues the same plan; no separate resume skill or headless runner in MVP |
 | Plan listing | Non-archived plans only, including completed plans; incomplete first, descending activity; local D/M/YYYY completion dates |
 | Initiative archive | Explicit user command after successful final acceptance |
