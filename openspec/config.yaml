@@ -1,5 +1,17 @@
 schema: spec-driven
 
+context: |
+  Sinsekvo is a Python 3.12+ command-line tool (Typer, Pydantic v2, PyYAML,
+  markdown-it-py; built with uv and Hatchling) that orchestrates sequences of
+  OpenSpec changes.
+  The governing specification is docs/sinsekvo-specification-v0.5.md. plan.md
+  in the repository root lists the implementation items with their acceptance
+  criteria; each item is one change.
+  Every change must pass four gates: `uv run ruff check .`,
+  `uv run ruff format --check .`, `uv run mypy` and `uv run pytest`.
+  Sinsekvo is exercised only in temporary repositories and is never
+  initialized inside this repository.
+
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
 # Include constraints an agent cannot infer by reading the code.

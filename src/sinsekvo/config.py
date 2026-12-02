@@ -1,0 +1,283 @@
+"""The project configuration: schema, defaults, loading and digest."""
+
+import copy
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+
+from sinsekvo.core.hashing import sha256_digest
+from sinsekvo.core.paths import resolve_within, validate_relative_path
+from sinsekvo.errors import InvalidInputError
+from sinsekvo.resources import DEFAULT_CONFIG_TEMPLATE, read_resource_bytes
+
+SUPPORTED_SCHEMA_VERSION = 1
+OPENSPEC_STAGES = ("explore", "propose", "apply", "archive")
+VERIFY_STAGE = "verify"
+LEGACY_VERIFY_KEY = "openspec.models.verify"
+MODEL_MAX_LENGTH = 128
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+def _check_model(value: str) -> str:
+    if not value:
+        raise ValueError("model must not be empty")
+    if len(value) > MODEL_MAX_LENGTH:
+        raise ValueError(f"model must be at most {MODEL_MAX_LENGTH} characters")
+    if any(character.isspace() or not character.isprintable() for character in value):
+        raise ValueError("model must not contain whitespace or control characters")
+    return value
+
+
+def _check_non_empty(value: str) -> str:
+    if not value.strip() or "\0" in value:
+        raise ValueError("value must not be empty")
+    return value
+
+
+def _check_relative_path(value: str) -> str:
+    try:
+        validate_relative_path(value)
+    except InvalidInputError as error:
+        raise ValueError(error.message) from error
+    return value
+
+
+def _check_commands(value: list[list[str]]) -> list[list[str]]:
+    for command in value:
+        if not command:
+            raise ValueError("each check must be a non-empty array of arguments")
+        if any(not argument or "\0" in argument for argument in command):
+            raise ValueError("check arguments must be non-empty strings")
+    return value
+
+
+ModelId = Annotated[str, AfterValidator(_check_model)]
+NonEmptyText = Annotated[str, AfterValidator(_check_non_empty)]
+RelativePath = Annotated[str, AfterValidator(_check_relative_path)]
+CheckCommands = Annotated[list[list[str]], AfterValidator(_check_commands)]
+
+
+class _Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, populate_by_name=True)
+
+
+class StageModel(_Settings):
+    """The requested model and reasoning effort of one stage."""
+
+    model: ModelId
+    effort: Effort
+
+
+class OpenSpecModels(_Settings):
+    explore: StageModel
+    propose: StageModel
+    apply: StageModel
+    archive: StageModel
+
+
+class OpenSpecSettings(_Settings):
+    root: RelativePath
+    executable: NonEmptyText
+    profile: NonEmptyText
+    schema_name: Literal["spec-driven"] = Field(alias="schema")
+    models: OpenSpecModels
+
+
+class AgentSettings(_Settings):
+    provider: Literal["claude-code", "codex"]
+    delegation: Literal["native-subagent"]
+
+
+class ExecutionSettings(_Settings):
+    max_attempts_per_stage: int = Field(ge=1)
+    stop_on_failure: bool
+    allow_dirty_worktree: bool
+    archive_plan_automatically: bool
+
+
+class VerificationSettings(_Settings):
+    model: ModelId
+    effort: Effort
+    item_checks: CheckCommands
+    final_checks: CheckCommands
+
+
+class SinsekvoConfig(_Settings):
+    """The fully resolved ``sinsekvo/config.yaml``."""
+
+    schema_version: Literal[1]
+    openspec: OpenSpecSettings
+    agent: AgentSettings
+    execution: ExecutionSettings
+    verification: VerificationSettings
+
+
+@dataclass(frozen=True)
+class LegacyFinding:
+    """A setting from an older configuration format that needs migration."""
+
+    key: str
+    message: str
+    remediation: str
+
+
+@dataclass(frozen=True)
+class LoadedConfig:
+    """A resolved configuration together with facts about its source."""
+
+    config: SinsekvoConfig
+    digest: str
+    source: str
+    explicit_stage_models: frozenset[str]
+    legacy_findings: tuple[LegacyFinding, ...]
+
+
+def default_config_bytes() -> bytes:
+    """The bundled default configuration, byte for byte."""
+    return read_resource_bytes(DEFAULT_CONFIG_TEMPLATE)
+
+
+def _default_data() -> dict[str, Any]:
+    data = yaml.safe_load(default_config_bytes())
+    if not isinstance(data, dict):
+        raise RuntimeError("the bundled configuration template is not a mapping")
+    return data
+
+
+def _deep_merge(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in override.items():
+        existing = merged.get(key)
+        if isinstance(existing, dict) and isinstance(value, Mapping):
+            merged[key] = _deep_merge(existing, value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _lookup(data: Mapping[str, Any], *keys: str) -> Any:
+    current: Any = data
+    for key in keys:
+        if not isinstance(current, Mapping) or key not in current:
+            return None
+        current = current[key]
+    return current
+
+
+def _extract_legacy(data: dict[str, Any]) -> tuple[LegacyFinding, ...]:
+    models = _lookup(data, "openspec", "models")
+    if not isinstance(models, dict) or VERIFY_STAGE not in models:
+        return ()
+    del models[VERIFY_STAGE]
+    return (
+        LegacyFinding(
+            key=LEGACY_VERIFY_KEY,
+            message=(
+                f"legacy setting `{LEGACY_VERIFY_KEY}` is present and is not applied; "
+                "verification is configured under `verification`"
+            ),
+            remediation=(
+                f"move the values of `{LEGACY_VERIFY_KEY}` to `verification.model` and "
+                f"`verification.effort`, then delete `{LEGACY_VERIFY_KEY}`"
+            ),
+        ),
+    )
+
+
+def _explicit_stage_models(data: Mapping[str, Any]) -> frozenset[str]:
+    explicit = {
+        stage
+        for stage in OPENSPEC_STAGES
+        if _lookup(data, "openspec", "models", stage, "model") is not None
+    }
+    if _lookup(data, "verification", "model") is not None:
+        explicit.add(VERIFY_STAGE)
+    return frozenset(explicit)
+
+
+def _format_validation_error(error: ValidationError) -> str:
+    problems = []
+    for detail in error.errors():
+        location = ".".join(str(part) for part in detail["loc"]) or "<root>"
+        message = detail["msg"]
+        if detail["type"] == "extra_forbidden":
+            message = "unknown key"
+        problems.append(f"{location}: {message}")
+    return "; ".join(problems)
+
+
+def config_digest(config: SinsekvoConfig) -> str:
+    """A digest that depends only on the resolved configuration values."""
+    canonical = json.dumps(
+        config.model_dump(mode="json", by_alias=True),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return sha256_digest(canonical.encode("utf-8"))
+
+
+def resolve_config(user_data: Mapping[str, Any], *, source: str) -> LoadedConfig:
+    """Validate ``user_data`` after filling omitted values from the defaults."""
+    data = copy.deepcopy(dict(user_data))
+    version = data.get("schema_version", SUPPORTED_SCHEMA_VERSION)
+    if type(version) is not int or version != SUPPORTED_SCHEMA_VERSION:
+        raise InvalidInputError(
+            f"invalid configuration {source}: schema_version {version!r} is not supported",
+            code="config.unsupported_schema_version",
+            remediation=(
+                f"this release reads schema_version {SUPPORTED_SCHEMA_VERSION}; "
+                "an explicit migration is required"
+            ),
+        )
+    legacy = _extract_legacy(data)
+    explicit = _explicit_stage_models(data)
+    merged = _deep_merge(_default_data(), data)
+    try:
+        config = SinsekvoConfig.model_validate(merged)
+    except ValidationError as error:
+        raise InvalidInputError(
+            f"invalid configuration {source}: {_format_validation_error(error)}",
+            code="config.invalid",
+        ) from error
+    return LoadedConfig(
+        config=config,
+        digest=config_digest(config),
+        source=source,
+        explicit_stage_models=explicit,
+        legacy_findings=legacy,
+    )
+
+
+def default_config() -> LoadedConfig:
+    """The bundled defaults as a resolved configuration."""
+    return resolve_config({}, source="<bundled defaults>")
+
+
+def load_config(path: Path, *, root: Path) -> LoadedConfig:
+    """Read and validate a configuration file. The file is never written."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise InvalidInputError(
+            f"configuration {path} cannot be read: {error}", code="config.unreadable"
+        ) from error
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise InvalidInputError(
+            f"configuration {path} is not valid YAML: {error}", code="config.malformed"
+        ) from error
+    if not isinstance(data, dict):
+        raise InvalidInputError(
+            f"configuration {path} must be a YAML mapping", code="config.malformed"
+        )
+    loaded = resolve_config(data, source=str(path))
+    resolve_within(root, loaded.config.openspec.root)
+    return loaded
