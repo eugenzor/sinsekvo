@@ -25,7 +25,7 @@ Agents decide on their own, record their decisions in the change's design, and i
 
 ### 001 — Foundation: package, configuration, initialization, OpenSpec adapter and doctor
 
-- [ ] Complete
+- [x] Complete
 - Change ID: sv-sinsekvo-mvp-001-foundation
 - Depends on: none
 
