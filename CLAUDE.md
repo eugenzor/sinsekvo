@@ -40,12 +40,22 @@ CI sets `SINSEKVO_REQUIRE_OPENSPEC=1` and installs the OpenSpec release pinned i
 - Defaults live only in `resources/templates/config.yaml`.
 - Register a command only when its behavior is implemented. No placeholders, stubs or TODOs.
 
+## Plan conventions
+
+- Everything Sinsekvo knows about the plan grammar lives in `src/sinsekvo/plans/`. Only `blocks.py` imports markdown-it-py; the other modules work on its top-level blocks.
+- No regular expressions in `src/sinsekvo/plans/`. Structure comes from Markdown tokens, and exact forms (the completion line, the fence delimiters) are compared with literal bytes of the token's source line.
+- Plan problems are diagnostics, not exceptions. A new rule needs a code constant in `plans/diagnostics.py` (also listed in `ALL_CODES`), a fixture in `tests/fixtures/plans/invalid/` and its entry in `tests/fixtures/plan_corpus.py`. A code is never reused for a different meaning.
+- Positions are byte offsets into the file, computed by `plans/source.py`, never offsets into decoded text.
+- `plan.md` is changed only through `write_marker` in `plans/completion.py`, which changes one byte. Nothing reformats, converts or rewrites a plan, and `plan validate` writes nothing.
+- A change of the digest inputs or framing in `plans/digest.py` needs a new `DIGEST_VERSION`.
+
 ## Test conventions
 
 - `tests/unit` needs no executable; `tests/integration` uses the fake OpenSpec from the `fake_openspec` fixture; `tests/contract` uses the real one.
 - The fake (`tests/fixtures/fake_openspec.py`) must keep answering like the real CLI. `tests/contract/test_fake_parity.py` compares them.
 - Command-line tests start the real CLI in a subprocess through `run_cli`, so stdout, stderr and the exit code are observed as a user would see them.
 - Tests are type-checked in strict mode like the source.
+- The plan fixtures in `tests/fixtures/plans/` are compared byte for byte and are excluded from ruff. `tests/fixtures/plans.py` renders plans for tests that need other sizes, line endings or checkbox states.
 
 ## Rules
 

@@ -41,6 +41,8 @@ include = ["/src", "/README.md", "/LICENSE"]
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+# Plan fixtures are compared byte for byte; no tool may reformat them.
+extend-exclude = ["tests/fixtures/plans"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "N", "C4", "SIM", "PTH", "RUF", "S"]

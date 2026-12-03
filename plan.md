@@ -76,7 +76,7 @@ Operating rules (they apply to every stage of this item):
 
 ### 002 — Plan documents: Markdown grammar, validation, digest and metadata
 
-- [ ] Complete
+- [x] Complete
 - Change ID: sv-sinsekvo-mvp-002-plan-documents
 - Depends on: 001
 
