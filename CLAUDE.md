@@ -49,6 +49,15 @@ CI sets `SINSEKVO_REQUIRE_OPENSPEC=1` and installs the OpenSpec release pinned i
 - `plan.md` is changed only through `write_marker` in `plans/completion.py`, which changes one byte. Nothing reformats, converts or rewrites a plan, and `plan validate` writes nothing.
 - A change of the digest inputs or framing in `plans/digest.py` needs a new `DIGEST_VERSION`.
 
+## Execution conventions
+
+- `state.json` changes only through the transition builder: `next_state` copies the state with the next revision and a new transition, the caller adjusts the copy, and `persist` writes it atomically and then appends its event. Only the first approval builds a state from scratch. Nothing else writes `state.json` or `events.jsonl`.
+- Every mutating command uses the lock protocol in `persistence/lock.py`: one-shot commands (`plan approve`, `plan record`) hold a `command_lock`; `run start` acquires a run lock; every other run command presents the run ID and token through `verify_run_owner` and works under `state_mutex`. No lock is ever removed because of its age.
+- Write the intent record before a stage whose worker mutates the repository or OpenSpec, and order completion as intent, state, event, then `plan.md` or `metadata.json`.
+- The CLI runs only read-only Git and OpenSpec commands. `execution/worktree.py` is the only module that names `git` (`rev-parse`, `status`, `ls-files`); the OpenSpec adapter has no mutating method. The CLI never resets, cleans, checks out, stashes or rolls anything back.
+- A change of the evidence schema needs a new `EVIDENCE_SCHEMA_VERSION`, and a change of the fingerprint inputs or framing a new `FINGERPRINT_VERSION`, like `DIGEST_VERSION` for plans.
+- `tests/fixtures/agent.py` is the simulated Apply skill. Engine scenarios drive it in process (`invoke_cli`); end-to-end tests drive it through `run_cli` with the Git wrapper and check that Sinsekvo only read Git and OpenSpec.
+
 ## Test conventions
 
 - `tests/unit` needs no executable; `tests/integration` uses the fake OpenSpec from the `fake_openspec` fixture; `tests/contract` uses the real one.

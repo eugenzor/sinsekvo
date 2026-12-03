@@ -1,4 +1,8 @@
-"""The ``sinsekvo plan record`` command."""
+"""The ``sinsekvo plan record`` command.
+
+Recording takes the repository lock, so every test runs in a repository
+prepared by ``sinsekvo init``.
+"""
 
 import json
 from pathlib import Path
@@ -6,8 +10,10 @@ from typing import Any
 
 import pytest
 
-from sinsekvo.core.clock import parse_timestamp
+from sinsekvo.core.clock import parse_timestamp, utc_now
 from sinsekvo.core.hashing import sha256_digest
+from sinsekvo.core.paths import ProjectLayout
+from sinsekvo.persistence.lock import acquire, new_run_credentials
 from tests.fixtures.cli import CliResult, run_cli
 from tests.fixtures.plan_corpus import invalid_plan, valid_plan
 from tests.fixtures.plans import chained_items, render_plan, write_plan
@@ -38,11 +44,11 @@ def _changed_paths(before: dict[str, bytes | str], after: dict[str, bytes | str]
     return sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
 
 
-def test_proposal_as_json(openspec_repo: Path) -> None:
-    write_plan(openspec_repo, "demo", VALID)
-    digest = _digest(openspec_repo)
+def test_proposal_as_json(initialized_repo: Path) -> None:
+    write_plan(initialized_repo, "demo", VALID)
+    digest = _digest(initialized_repo)
 
-    result = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
+    result = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
     document = result.json()
 
     assert result.returncode == 0
@@ -56,7 +62,7 @@ def test_proposal_as_json(openspec_repo: Path) -> None:
     assert document["changed"] is True
     assert document["path"] == METADATA
     metadata = document["metadata"]
-    assert metadata == _stored(openspec_repo)
+    assert metadata == _stored(initialized_repo)
     assert metadata["schemaVersion"] == 1
     assert metadata["planId"] == "demo"
     assert metadata["createdAt"] == metadata["updatedAt"]
@@ -74,12 +80,12 @@ def test_proposal_as_json(openspec_repo: Path) -> None:
     ]
 
 
-def test_text_output_states_activity_plan_and_outcome(openspec_repo: Path) -> None:
-    directory = write_plan(openspec_repo, "demo", VALID)
+def test_text_output_states_activity_plan_and_outcome(initialized_repo: Path) -> None:
+    directory = write_plan(initialized_repo, "demo", VALID)
     (directory / "exploration.md").write_text("Notes.\n")
 
-    first = _record(openspec_repo, "demo", "--activity", "exploration")
-    second = _record(openspec_repo, "demo", "--activity", "exploration")
+    first = _record(initialized_repo, "demo", "--activity", "exploration")
+    second = _record(initialized_repo, "demo", "--activity", "exploration")
 
     assert first.returncode == 0
     assert first.stdout == f"Recorded exploration activity for plan demo in {METADATA}\n"
@@ -90,12 +96,12 @@ def test_text_output_states_activity_plan_and_outcome(openspec_repo: Path) -> No
     assert first.stderr == second.stderr == ""
 
 
-def test_exploration_only_draft(openspec_repo: Path) -> None:
-    directory = openspec_repo / "sinsekvo" / "plans" / "demo"
+def test_exploration_only_draft(initialized_repo: Path) -> None:
+    directory = initialized_repo / "sinsekvo" / "plans" / "demo"
     directory.mkdir(parents=True)
     (directory / "exploration.md").write_bytes(b"Notes.\n")
 
-    result = _record(openspec_repo, "demo", "--activity", "exploration", "--json")
+    result = _record(initialized_repo, "demo", "--activity", "exploration", "--json")
     metadata = result.json()["metadata"]
 
     assert result.returncode == 0
@@ -105,14 +111,14 @@ def test_exploration_only_draft(openspec_repo: Path) -> None:
 
 
 def test_repetition_reports_no_change_and_leaves_the_file_byte_identical(
-    openspec_repo: Path,
+    initialized_repo: Path,
 ) -> None:
-    write_plan(openspec_repo, "demo", VALID)
-    first = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
-    path = openspec_repo / METADATA
+    write_plan(initialized_repo, "demo", VALID)
+    first = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
+    path = initialized_repo / METADATA
     before = (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ino)
 
-    second = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
+    second = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
 
     assert second.returncode == 0
     assert second.json()["changed"] is False
@@ -120,16 +126,16 @@ def test_repetition_reports_no_change_and_leaves_the_file_byte_identical(
     assert (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ino) == before
 
 
-def test_later_record_keeps_created_at(openspec_repo: Path) -> None:
-    directory = write_plan(openspec_repo, "demo", VALID)
+def test_later_record_keeps_created_at(initialized_repo: Path) -> None:
+    directory = write_plan(initialized_repo, "demo", VALID)
     (directory / "exploration.md").write_text("Notes.\n")
-    first = _record(openspec_repo, "demo", "--activity", "exploration", "--json").json()
-    stored = _stored(openspec_repo)
+    first = _record(initialized_repo, "demo", "--activity", "exploration", "--json").json()
+    stored = _stored(initialized_repo)
     stored["createdAt"] = stored["updatedAt"] = "2026-01-01T00:00:00Z"
     stored["exploration"]["recordedAt"] = "2026-01-01T00:00:00Z"
-    (openspec_repo / METADATA).write_text(json.dumps(stored))
+    (initialized_repo / METADATA).write_text(json.dumps(stored))
 
-    second = _record(openspec_repo, "demo", "--activity", "proposal", "--json").json()
+    second = _record(initialized_repo, "demo", "--activity", "proposal", "--json").json()
 
     assert first["changed"] is True
     assert second["changed"] is True
@@ -139,35 +145,37 @@ def test_later_record_keeps_created_at(openspec_repo: Path) -> None:
     assert len(second["metadata"]["proposalRevisions"]) == 1
 
 
-def test_metadata_is_the_only_file_created_or_changed(openspec_repo: Path) -> None:
-    directory = write_plan(openspec_repo, "demo", VALID)
+def test_metadata_is_the_only_file_created_or_changed(initialized_repo: Path) -> None:
+    directory = write_plan(initialized_repo, "demo", VALID)
     (directory / "exploration.md").write_text("Notes.\n")
     (directory / "proposal.md").write_text("Why.\n")
-    write_plan(openspec_repo, "other", render_plan("other", chained_items(1, "other"), revision=0))
-    initial = snapshot_tree(openspec_repo)
+    write_plan(
+        initialized_repo, "other", render_plan("other", chained_items(1, "other"), revision=0)
+    )
+    initial = snapshot_tree(initialized_repo)
 
-    _record(openspec_repo, "demo", "--activity", "exploration")
-    created = snapshot_tree(openspec_repo)
-    _record(openspec_repo, "demo", "--activity", "proposal")
-    updated = snapshot_tree(openspec_repo)
+    _record(initialized_repo, "demo", "--activity", "exploration")
+    created = snapshot_tree(initialized_repo)
+    _record(initialized_repo, "demo", "--activity", "proposal")
+    updated = snapshot_tree(initialized_repo)
 
     assert _changed_paths(initial, created) == [METADATA]
     assert _changed_paths(created, updated) == [METADATA]
 
 
-def test_recording_does_not_change_the_digest_or_validity(openspec_repo: Path) -> None:
-    directory = write_plan(openspec_repo, "demo", VALID)
+def test_recording_does_not_change_the_digest_or_validity(initialized_repo: Path) -> None:
+    directory = write_plan(initialized_repo, "demo", VALID)
     (directory / "exploration.md").write_text("Notes.\n")
-    before = _digest(openspec_repo)
+    before = _digest(initialized_repo)
 
-    _record(openspec_repo, "demo", "--activity", "exploration")
-    _record(openspec_repo, "demo", "--activity", "proposal")
-    after = run_cli("plan", "validate", "demo", "--json", cwd=openspec_repo)
+    _record(initialized_repo, "demo", "--activity", "exploration")
+    _record(initialized_repo, "demo", "--activity", "proposal")
+    after = run_cli("plan", "validate", "demo", "--json", cwd=initialized_repo)
 
     assert after.returncode == 0
     assert after.json()["digest"] == before
     assert after.json()["diagnostics"] == []
-    assert _stored(openspec_repo)["proposalRevisions"][0]["digest"] == before["value"]
+    assert _stored(initialized_repo)["proposalRevisions"][0]["digest"] == before["value"]
 
 
 @pytest.mark.parametrize(
@@ -196,45 +204,48 @@ def test_recording_does_not_change_the_digest_or_validity(openspec_repo: Path) -
     ],
 )
 def test_bad_arguments_exit_with_two_and_write_nothing(
-    openspec_repo: Path, arguments: tuple[str, ...]
+    initialized_repo: Path, arguments: tuple[str, ...]
 ) -> None:
-    directory = write_plan(openspec_repo, "demo", VALID)
+    directory = write_plan(initialized_repo, "demo", VALID)
     (directory / "exploration.md").write_text("Notes.\n")
-    before = snapshot_tree(openspec_repo)
+    before = snapshot_tree(initialized_repo)
 
-    result = _record(openspec_repo, *arguments)
+    result = _record(initialized_repo, *arguments)
 
     assert result.returncode == 2
     assert result.stdout == ""
-    assert snapshot_tree(openspec_repo) == before
+    assert snapshot_tree(initialized_repo) == before
 
 
-def test_missing_plan_directory_reports_plan_not_found(openspec_repo: Path) -> None:
-    result = _record(openspec_repo, "missing", "--activity", "proposal", "--json")
+def test_missing_plan_directory_reports_plan_not_found(initialized_repo: Path) -> None:
+    before = snapshot_tree(initialized_repo)
+
+    result = _record(initialized_repo, "missing", "--activity", "proposal", "--json")
 
     assert result.returncode == 2
     assert result.json()["error"]["code"] == "plan.not_found"
-    assert not (openspec_repo / "sinsekvo").exists()
+    assert not (initialized_repo / "sinsekvo" / "plans" / "missing").exists()
+    assert snapshot_tree(initialized_repo) == before
 
 
-def test_missing_exploration_document(openspec_repo: Path) -> None:
-    write_plan(openspec_repo, "demo", VALID)
-    before = snapshot_tree(openspec_repo)
+def test_missing_exploration_document(initialized_repo: Path) -> None:
+    write_plan(initialized_repo, "demo", VALID)
+    before = snapshot_tree(initialized_repo)
 
-    result = _record(openspec_repo, "demo", "--activity", "exploration", "--json")
+    result = _record(initialized_repo, "demo", "--activity", "exploration", "--json")
 
     assert result.returncode == 2
     assert result.json()["error"]["code"] == "plan.exploration_missing"
-    assert snapshot_tree(openspec_repo) == before
+    assert snapshot_tree(initialized_repo) == before
 
 
 def test_invalid_plan_lists_the_diagnostics_on_stderr_and_writes_nothing(
-    openspec_repo: Path,
+    initialized_repo: Path,
 ) -> None:
-    write_plan(openspec_repo, "demo", invalid_plan("completion-after-paragraph.md"))
-    before = snapshot_tree(openspec_repo)
+    write_plan(initialized_repo, "demo", invalid_plan("completion-after-paragraph.md"))
+    before = snapshot_tree(initialized_repo)
 
-    result = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
+    result = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
 
     assert result.returncode == 2
     assert result.json()["error"]["code"] == "plan.invalid"
@@ -244,69 +255,126 @@ def test_invalid_plan_lists_the_diagnostics_on_stderr_and_writes_nothing(
         "error: [plan.item.completion_position] sinsekvo/plans/demo/plan.md:21: "
     )
     assert stderr[2] == "error: plan `demo` is invalid: 2 error(s)"
-    assert snapshot_tree(openspec_repo) == before
+    assert snapshot_tree(initialized_repo) == before
 
 
-def test_lowered_revision_is_rejected(openspec_repo: Path) -> None:
-    directory = write_plan(openspec_repo, "demo", VALID.replace(b"Revision: 1", b"Revision: 3"))
-    _record(openspec_repo, "demo", "--activity", "proposal")
+def test_lowered_revision_is_rejected(initialized_repo: Path) -> None:
+    directory = write_plan(initialized_repo, "demo", VALID.replace(b"Revision: 1", b"Revision: 3"))
+    _record(initialized_repo, "demo", "--activity", "proposal")
     (directory / "plan.md").write_bytes(VALID.replace(b"Revision: 1", b"Revision: 2"))
-    before = snapshot_tree(openspec_repo)
+    before = snapshot_tree(initialized_repo)
 
-    result = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
+    result = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
 
     assert result.returncode == 2
     assert result.json()["error"]["code"] == "metadata.revision_regressed"
-    assert snapshot_tree(openspec_repo) == before
+    assert snapshot_tree(initialized_repo) == before
 
 
-def test_activity_after_completion_is_blocked(openspec_repo: Path) -> None:
-    directory = write_plan(openspec_repo, "demo", VALID)
+def test_activity_after_completion_is_blocked(initialized_repo: Path) -> None:
+    directory = write_plan(initialized_repo, "demo", VALID)
     (directory / "exploration.md").write_text("Notes.\n")
-    _record(openspec_repo, "demo", "--activity", "proposal")
-    stored = _stored(openspec_repo)
+    _record(initialized_repo, "demo", "--activity", "proposal")
+    stored = _stored(initialized_repo)
     stored["completion"] = {
         "completedAt": stored["updatedAt"],
         "digest": stored["proposalRevisions"][0]["digest"],
         "digestVersion": 1,
         "report": "report.md",
     }
-    (openspec_repo / METADATA).write_text(json.dumps(stored))
+    (initialized_repo / METADATA).write_text(json.dumps(stored))
     (directory / "proposal.md").write_text("A late proposal.\n")
-    before = snapshot_tree(openspec_repo)
+    before = snapshot_tree(initialized_repo)
 
     for activity in ("exploration", "proposal"):
-        result = _record(openspec_repo, "demo", "--activity", activity, "--json")
+        result = _record(initialized_repo, "demo", "--activity", activity, "--json")
 
         assert result.returncode == 3
         assert result.json()["error"]["code"] == "metadata.completed"
 
-    assert snapshot_tree(openspec_repo) == before
+    assert snapshot_tree(initialized_repo) == before
 
 
-def test_malformed_metadata_is_rejected_and_kept(openspec_repo: Path) -> None:
-    write_plan(openspec_repo, "demo", VALID)
-    (openspec_repo / METADATA).write_text('{"schemaVersion": 1, "planId": "demo"}')
-    before = snapshot_tree(openspec_repo)
+def test_malformed_metadata_is_rejected_and_kept(initialized_repo: Path) -> None:
+    write_plan(initialized_repo, "demo", VALID)
+    (initialized_repo / METADATA).write_text('{"schemaVersion": 1, "planId": "demo"}')
+    before = snapshot_tree(initialized_repo)
 
-    result = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
+    result = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
 
     assert result.returncode == 2
     assert result.json()["error"]["code"] == "metadata.invalid"
     assert "createdAt" in result.json()["error"]["message"]
-    assert snapshot_tree(openspec_repo) == before
+    assert snapshot_tree(initialized_repo) == before
 
 
-def test_metadata_linked_outside_the_plan_directory(openspec_repo: Path, tmp_path: Path) -> None:
+def test_metadata_linked_outside_the_plan_directory(initialized_repo: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside.json"
     outside.write_text("untouched")
-    directory = write_plan(openspec_repo, "demo", VALID)
+    directory = write_plan(initialized_repo, "demo", VALID)
     (directory / "metadata.json").symlink_to(outside)
-    before = snapshot_tree(openspec_repo)
+    before = snapshot_tree(initialized_repo)
 
-    result = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
+    result = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
 
     assert result.returncode == 2
     assert result.json()["error"]["code"] == "plan.companion.escapes"
     assert outside.read_text() == "untouched"
+    assert snapshot_tree(initialized_repo) == before
+
+
+LOCK = "sinsekvo/.runtime/repository.lock"
+
+
+def _hold_run_lock(repo: Path) -> bytes:
+    acquire(
+        ProjectLayout(repo),
+        kind="run",
+        plan_id="other",
+        command="run start",
+        at=utc_now(),
+        run_id="run-1",
+        token=new_run_credentials().token,
+    )
+    return (repo / LOCK).read_bytes()
+
+
+def test_lock_held_by_a_run_exits_with_five(initialized_repo: Path) -> None:
+    write_plan(initialized_repo, "demo", VALID)
+    lock = _hold_run_lock(initialized_repo)
+    before = snapshot_tree(initialized_repo)
+
+    result = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
+
+    assert result.returncode == 5
+    assert result.json()["error"]["code"] == "lock.held"
+    assert "run run-1 of plan `other`" in result.stderr
+    assert not (initialized_repo / METADATA).exists()
+    assert (initialized_repo / LOCK).read_bytes() == lock
+    assert snapshot_tree(initialized_repo) == before
+
+
+def test_repository_without_runtime_directory_exits_with_four(openspec_repo: Path) -> None:
+    write_plan(openspec_repo, "demo", VALID)
+    before = snapshot_tree(openspec_repo)
+
+    result = _record(openspec_repo, "demo", "--activity", "proposal", "--json")
+
+    assert result.returncode == 4
+    assert result.json()["error"]["code"] == "project.not_initialized"
+    assert "sinsekvo init" in result.stderr
     assert snapshot_tree(openspec_repo) == before
+
+
+@pytest.mark.parametrize("plan", ["valid", "invalid"])
+def test_no_lock_remains_after_success_or_failure(initialized_repo: Path, plan: str) -> None:
+    data = VALID if plan == "valid" else invalid_plan("completion-after-paragraph.md")
+    write_plan(initialized_repo, "demo", data)
+
+    result = _record(initialized_repo, "demo", "--activity", "proposal")
+
+    assert result.returncode == (0 if plan == "valid" else 2)
+    assert not (initialized_repo / LOCK).exists()
+    assert (
+        sorted(path.name for path in (initialized_repo / "sinsekvo" / ".runtime").iterdir()) == []
+    )

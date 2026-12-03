@@ -4,6 +4,8 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
+
 from sinsekvo.config import load_config
 from sinsekvo.diagnostics.checks import run_doctor
 from sinsekvo.diagnostics.registry import Finding, Report
@@ -22,6 +24,8 @@ ALL_CHECKS = [
     "openspec.schema",
     "openspec.responses",
     "openspec.workflows",
+    "repository.git",
+    "execution.policy",
 ]
 
 
@@ -104,7 +108,7 @@ def test_repository_not_initialized(
     assert statuses["project.layout"] == "failed"
     assert [status for check, status in statuses.items() if check != "project.layout"] == [
         "passed"
-    ] * 10
+    ] * 12
     (error,) = _errors(report)
     assert error.check == "project.layout"
     assert "not initialized" in error.message
@@ -335,7 +339,7 @@ def test_no_repository_root(tmp_path: Path, home_dir: Path) -> None:
     assert statuses["repository.root"] == "failed"
     assert [status for check, status in statuses.items() if check != "repository.root"] == [
         "skipped"
-    ] * 10
+    ] * 12
     (error,) = _errors(report)
     assert error.check == "repository.root"
     assert report.facts["root"] is None
@@ -364,3 +368,59 @@ def test_every_error_and_warning_finding_carries_a_remediation(
         "openspec.workflows",
     }
     assert all(finding.remediation for finding in actionable)
+
+
+def test_git_work_tree_passes(initialized_repo: Path, home_dir: Path) -> None:
+    for purpose in ("doctor", "execution"):
+        report = run_doctor(initialized_repo, home_dir, purpose=purpose)
+
+        assert _statuses(report)["repository.git"] == "passed"
+
+
+def test_outside_git_is_a_warning_for_doctor_and_an_error_for_execution(
+    initialized_repo: Path, home_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.rmtree(initialized_repo / ".git")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+
+    doctor = run_doctor(initialized_repo, home_dir)
+    execution = run_doctor(initialized_repo, home_dir, purpose="execution")
+
+    (warning,) = doctor.warnings
+    assert warning.check == "repository.git"
+    assert "not inside a Git work tree" in warning.message
+    assert "`sinsekvo run start` requires Git" in warning.message
+    assert doctor.blocking == ()
+    (error,) = execution.blocking
+    assert error.check == "repository.git"
+    assert error.message == warning.message
+
+
+def test_missing_git_executable_is_reported(
+    initialized_repo: Path,
+    home_dir: Path,
+    fake_openspec: FakeOpenSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PATH", str(fake_openspec.bin_dir))
+
+    report = run_doctor(initialized_repo, home_dir, purpose="execution")
+
+    errors = [finding for finding in report.blocking if finding.check == "repository.git"]
+    assert len(errors) == 1
+    assert "'git' could not be started" in errors[0].message
+
+
+def test_stop_on_failure_false_is_an_error(initialized_repo: Path, home_dir: Path) -> None:
+    _write_config(initialized_repo, "schema_version: 1\nexecution:\n  stop_on_failure: false\n")
+
+    report = run_doctor(initialized_repo, home_dir)
+
+    (error,) = _errors(report)
+    assert error.check == "execution.policy"
+    assert "stop_on_failure" in error.message
+    assert error.remediation == "set `execution.stop_on_failure: true` in sinsekvo/config.yaml"
+
+
+def test_default_policy_passes(initialized_repo: Path, home_dir: Path) -> None:
+    assert _statuses(run_doctor(initialized_repo, home_dir))["execution.policy"] == "passed"

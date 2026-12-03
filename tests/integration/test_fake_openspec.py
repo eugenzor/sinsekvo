@@ -1,6 +1,7 @@
 """The fake OpenSpec executable behaves like the shapes recorded in the design."""
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -208,3 +209,219 @@ def test_invocations_are_logged(fake_openspec: FakeOpenSpec, openspec_repo: Path
     _run(fake_openspec, openspec_repo, "archive", "demo-change", "--yes")
 
     assert not fake_openspec.only_read_commands_were_used()
+
+
+DELTA = """## ADDED Requirements
+
+### Requirement: Echo
+The system SHALL do echo.
+
+```text
+### Requirement: Fake
+```
+
+## MODIFIED Requirements
+
+### Requirement: Bravo
+The system SHALL do bravo better.
+
+## REMOVED Requirements
+
+### Requirement: Charlie
+**Reason**: obsolete
+
+## RENAMED Requirements
+
+- FROM: `### Requirement: Delta`
+- TO: `### Requirement: Foxtrot`
+"""
+
+BASE = """# demo Specification
+
+## Purpose
+
+Demo.
+
+## Requirements
+
+### Requirement: Bravo
+The system SHALL do bravo.
+
+### Requirement: Charlie
+The system SHALL do charlie.
+
+### Requirement: Delta
+The system SHALL do delta.
+"""
+
+
+def _delta_change(repo: Path, name: str, delta: str = DELTA) -> Path:
+    change = add_change(repo, name, tasks_done=1, tasks_total=1, with_specs=False)
+    spec = change / "specs" / "demo" / "spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text(delta, encoding="utf-8")
+    return change
+
+
+def test_new_change_creates_the_metadata(fake_openspec: FakeOpenSpec, openspec_repo: Path) -> None:
+    result = _run(fake_openspec, openspec_repo, "new", "change", "sv-demo-001-x")
+
+    change = openspec_repo / "openspec" / "changes" / "sv-demo-001-x"
+    assert result.returncode == 0
+    assert sorted(path.name for path in change.iterdir()) == [".openspec.yaml"]
+    lines = (change / ".openspec.yaml").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "schema: spec-driven"
+    assert lines[1].startswith("created: ")
+
+
+def test_new_change_refuses_an_existing_change(
+    fake_openspec: FakeOpenSpec, openspec_repo: Path
+) -> None:
+    add_change(openspec_repo, "sv-demo-001-x")
+    before = (openspec_repo / "openspec" / "changes" / "sv-demo-001-x" / "proposal.md").read_bytes()
+
+    result = _run(fake_openspec, openspec_repo, "new", "change", "sv-demo-001-x")
+
+    assert result.returncode == 1
+    assert "already exists" in result.stderr
+    assert (
+        openspec_repo / "openspec" / "changes" / "sv-demo-001-x" / "proposal.md"
+    ).read_bytes() == before
+
+
+def test_archive_merges_all_four_operations(
+    fake_openspec: FakeOpenSpec, openspec_repo: Path
+) -> None:
+    fake_openspec.set_archive_date("2026-12-03")
+    (openspec_repo / "openspec" / "specs" / "demo").mkdir()
+    (openspec_repo / "openspec" / "specs" / "demo" / "spec.md").write_text(BASE, encoding="utf-8")
+    _delta_change(openspec_repo, "sv-demo-002-y")
+
+    document = _json(fake_openspec, openspec_repo, "archive", "sv-demo-002-y", "--yes", "--json")
+
+    archive_path = openspec_repo / "openspec" / "changes" / "archive" / "2026-12-03-sv-demo-002-y"
+    assert document == {
+        "archive": {
+            "change": "sv-demo-002-y",
+            "archivedAs": "2026-12-03-sv-demo-002-y",
+            "path": str(archive_path),
+            "specsUpdated": True,
+            "totals": {"added": 1, "modified": 1, "removed": 1, "renamed": 1},
+        },
+        "root": {"path": str(openspec_repo), "source": "nearest"},
+    }
+    merged = (openspec_repo / "openspec" / "specs" / "demo" / "spec.md").read_text(encoding="utf-8")
+    assert merged == (
+        "# demo Specification\n\n## Purpose\n\nDemo.\n\n## Requirements\n\n"
+        "### Requirement: Bravo\nThe system SHALL do bravo better.\n\n"
+        "### Requirement: Foxtrot\nThe system SHALL do delta.\n\n"
+        "### Requirement: Echo\nThe system SHALL do echo.\n\n"
+        "```text\n### Requirement: Fake\n```\n"
+    )
+    assert (archive_path / "specs" / "demo" / "spec.md").read_text(encoding="utf-8") == DELTA
+
+
+def test_archive_creates_a_new_capability_with_the_upstream_skeleton(
+    fake_openspec: FakeOpenSpec, openspec_repo: Path
+) -> None:
+    _delta_change(
+        openspec_repo, "sv-demo-003-z", "## ADDED Requirements\n\n### Requirement: A\nA.\n"
+    )
+
+    _run(fake_openspec, openspec_repo, "archive", "sv-demo-003-z", "--yes")
+
+    assert (openspec_repo / "openspec" / "specs" / "demo" / "spec.md").read_text() == (
+        "# demo Specification\n\n## Purpose\n\nTBD - created by archiving change sv-demo-003-z. "
+        "Update Purpose after archive.\n\n## Requirements\n\n### Requirement: A\nA.\n"
+    )
+
+
+def test_archive_does_not_add_a_synced_requirement_twice(
+    fake_openspec: FakeOpenSpec, openspec_repo: Path
+) -> None:
+    delta = "## ADDED Requirements\n\n### Requirement: A\nA.\n"
+    _delta_change(openspec_repo, "sv-demo-004-w", delta)
+    spec = openspec_repo / "openspec" / "specs" / "demo" / "spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text("# demo Specification\n\n## Requirements\n\n### Requirement: A\nA.\n")
+    before = spec.read_bytes()
+
+    document = _json(fake_openspec, openspec_repo, "archive", "sv-demo-004-w", "--yes", "--json")
+
+    assert document["archive"]["totals"]["added"] == 0
+    assert spec.read_bytes() == before
+
+
+def test_archive_of_a_spec_free_change(fake_openspec: FakeOpenSpec, openspec_repo: Path) -> None:
+    change = add_change(openspec_repo, "sv-demo-005-v", with_specs=False)
+    (change / ".openspec.yaml").write_text("schema: spec-driven\nskip_specs: true\n")
+
+    document = _json(fake_openspec, openspec_repo, "archive", "sv-demo-005-v", "--yes", "--json")
+
+    assert document["archive"]["specsUpdated"] is False
+    assert "totals" not in document["archive"]
+    assert not (openspec_repo / "openspec" / "specs" / "demo").exists()
+
+
+def test_archive_of_a_missing_change_as_json(
+    fake_openspec: FakeOpenSpec, openspec_repo: Path
+) -> None:
+    result = _run(fake_openspec, openspec_repo, "archive", "nope", "--yes", "--json")
+
+    assert result.returncode == 1
+    document = json.loads(result.stdout)
+    assert document["archive"] is None
+    assert document["status"][0]["code"] == "archive_change_not_found"
+
+
+def test_validate_accepts_any_delta_header(
+    fake_openspec: FakeOpenSpec, openspec_repo: Path
+) -> None:
+    _delta_change(
+        openspec_repo, "sv-demo-006-u", "## REMOVED Requirements\n\n### Requirement: C\nGone.\n"
+    )
+
+    document = _json(
+        fake_openspec, openspec_repo, "validate", "sv-demo-006-u", "--type", "change", "--json"
+    )
+
+    assert document["items"][0]["valid"] is True
+
+
+def test_spec_free_change_validates_and_reports_skipped_specs(
+    fake_openspec: FakeOpenSpec, openspec_repo: Path
+) -> None:
+    change = add_change(
+        openspec_repo, "sv-demo-007-t", with_specs=False, tasks_done=1, tasks_total=1
+    )
+    (change / ".openspec.yaml").write_text("schema: spec-driven\nskip_specs: true\n")
+    (change / "design.md").write_text("# Design\n")
+
+    validation = _json(
+        fake_openspec, openspec_repo, "validate", "sv-demo-007-t", "--type", "change", "--json"
+    )
+    status = _json(fake_openspec, openspec_repo, "status", "--change", "sv-demo-007-t", "--json")
+
+    item = validation["items"][0]
+    assert item["valid"] is True
+    assert [issue["level"] for issue in item["issues"]] == ["INFO"]
+    assert {artifact["id"]: artifact["status"] for artifact in status["artifacts"]}["specs"] == (
+        "skipped"
+    )
+    assert status["isComplete"] is True
+
+
+def test_actor_is_logged(fake_openspec: FakeOpenSpec, openspec_repo: Path) -> None:
+    _run(fake_openspec, openspec_repo, "list", "--json")
+    subprocess.run(
+        [str(fake_openspec.executable), "new", "change", "sv-demo-008-s"],
+        cwd=openspec_repo,
+        capture_output=True,
+        check=False,
+        env={**os.environ, "FAKE_OPENSPEC_ACTOR": "agent"},
+    )
+
+    assert fake_openspec.invocations_by(None) == [["list", "--json"]]
+    assert fake_openspec.invocations_by("agent") == [["new", "change", "sv-demo-008-s"]]
+    assert fake_openspec.only_read_commands_were_used()
+    assert not fake_openspec.only_read_commands_were_used("agent")

@@ -25,6 +25,38 @@ def _sync_directory(directory: Path) -> None:
             os.close(descriptor)
 
 
+def _write_temporary(directory: Path, name: str, data: bytes, mode: int) -> Path:
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.chmod(mode)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return temporary
+
+
+def create_exclusive_bytes(path: Path, data: bytes) -> None:
+    """Create ``path`` with ``data`` only if it does not exist yet.
+
+    The complete content is written to a temporary file first and then
+    hard-linked to ``path``, so the file never exists half-written and two
+    concurrent creations cannot both succeed. ``FileExistsError`` means the
+    path was already taken; nothing is changed then.
+    """
+    directory = path.parent
+    temporary = _write_temporary(directory, path.name, data, _NEW_FILE_MODE & ~_current_umask())
+    try:
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    _sync_directory(directory)
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Replace ``path`` with ``data`` so readers see old or new content, never a mix.
 
@@ -34,16 +66,8 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
     """
     directory = path.parent
     mode = path.stat().st_mode & 0o777 if path.exists() else _NEW_FILE_MODE & ~_current_umask()
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=directory
-    )
-    temporary = Path(temporary_name)
+    temporary = _write_temporary(directory, path.name, data, mode)
     try:
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        temporary.chmod(mode)
         temporary.replace(path)
     except BaseException:
         temporary.unlink(missing_ok=True)

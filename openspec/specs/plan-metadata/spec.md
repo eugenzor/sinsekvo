@@ -105,7 +105,7 @@ The `completion` member SHALL be written at most once, with the completion time,
 - **THEN** the digest reported by `plan validate` is the same before and after
 
 ### Requirement: Plan record command
-`sinsekvo plan record <plan-id> --activity exploration|proposal [--json]` SHALL record the named activity for `sinsekvo/plans/<plan-id>/` and report whether anything changed. It is the only command that creates or updates `metadata.json` in this capability, it changes no other file, and it replaces the file atomically.
+`sinsekvo plan record <plan-id> --activity exploration|proposal [--json]` SHALL record the named activity for `sinsekvo/plans/<plan-id>/` and report whether anything changed. It is the only command that creates or updates `metadata.json` in this capability, it changes no other file, it replaces the file atomically, and it runs under the repository lock, so it requires an initialized repository.
 
 #### Scenario: Structured output
 - **WHEN** the command succeeds with `--json`
@@ -126,3 +126,11 @@ The `completion` member SHALL be written at most once, with the completion time,
 #### Scenario: Metadata linked outside the plan directory
 - **WHEN** `metadata.json` is a symbolic link to a file outside the plan directory
 - **THEN** the command exits with code 2 with the code `plan.companion.escapes` and the link target is neither read nor written
+
+#### Scenario: Lock held by a run
+- **WHEN** an execution run holds the repository lock
+- **THEN** the command exits with code 5 and `metadata.json` is unchanged
+
+#### Scenario: Repository not initialized
+- **WHEN** the repository has no `sinsekvo/.runtime/` directory
+- **THEN** the command exits with code 4 and the code `project.not_initialized`, and creates nothing

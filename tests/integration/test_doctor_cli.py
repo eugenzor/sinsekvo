@@ -1,5 +1,6 @@
 """The ``sinsekvo doctor`` command."""
 
+import shutil
 from pathlib import Path
 
 from tests.fixtures.cli import run_cli
@@ -159,3 +160,28 @@ def test_repeated_runs_print_the_same_output(initialized_repo: Path) -> None:
     second = run_cli("doctor", "--json", cwd=initialized_repo)
 
     assert first.stdout == second.stdout
+
+
+def test_outside_git_doctor_warns_and_exits_with_zero(
+    initialized_repo: Path, tmp_path: Path
+) -> None:
+    shutil.rmtree(initialized_repo / ".git")
+
+    result = run_cli("doctor", cwd=initialized_repo, env={"GIT_CEILING_DIRECTORIES": str(tmp_path)})
+
+    assert result.returncode == 0
+    assert "  warning  repository.git" in result.stdout
+    assert "`sinsekvo run start` requires Git" in result.stdout
+    assert result.stdout.splitlines()[-1] == "Result: 0 blocking problem(s), 1 warning(s)"
+
+
+def test_stop_on_failure_false_exits_with_four(initialized_repo: Path) -> None:
+    (initialized_repo / "sinsekvo" / "config.yaml").write_text(
+        "schema_version: 1\nexecution:\n  stop_on_failure: false\n", encoding="utf-8"
+    )
+
+    result = run_cli("doctor", cwd=initialized_repo)
+
+    assert result.returncode == 4
+    assert "  FAILED   execution.policy" in result.stdout
+    assert "fix: set `execution.stop_on_failure: true` in sinsekvo/config.yaml" in result.stdout

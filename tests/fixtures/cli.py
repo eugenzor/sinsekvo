@@ -1,5 +1,6 @@
 """Running the real command line in a subprocess."""
 
+import contextlib
 import json
 import os
 import subprocess
@@ -47,3 +48,20 @@ def run_cli(
         check=False,
     )
     return CliResult(completed.returncode, completed.stdout, completed.stderr)
+
+
+def invoke_cli(*args: str, cwd: Path, env: Mapping[str, str] | None = None) -> CliResult:
+    """Run the command line in this process: the same commands, without a subprocess.
+
+    Engine scenarios use it for speed; tests of the command surface itself use
+    :func:`run_cli`.
+    """
+    from typer.testing import CliRunner
+
+    from sinsekvo.cli import app
+
+    with contextlib.chdir(cwd):
+        result = CliRunner().invoke(app, list(args), env=dict(env or {}))
+    if result.exception is not None and not isinstance(result.exception, SystemExit):
+        raise result.exception
+    return CliResult(result.exit_code, result.stdout, result.stderr)

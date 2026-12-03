@@ -1,0 +1,380 @@
+"""The Archive gate, item completion with its checkbox, and final acceptance."""
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sinsekvo.execution import completion
+from sinsekvo.execution.plan_access import validate_with_state
+from sinsekvo.plans.completion import write_marker
+from sinsekvo.plans.models import PlanDocument
+from tests.fixtures.agent import SimulatedAgent, plan_state, prepare
+from tests.fixtures.cli import CliResult, run_cli
+from tests.fixtures.engine import events_of, lock_path
+from tests.fixtures.evidence import evidence_document, write_evidence
+from tests.fixtures.fake import FakeOpenSpec
+from tests.fixtures.plans import ItemSpec, chained_items
+from tests.fixtures.repos import add_archive, add_change
+
+PLAN = "sinsekvo/plans/demo/plan.md"
+CHANGES = "openspec/changes"
+
+
+def _plan_bytes(repo: Path) -> bytes:
+    return (repo / PLAN).read_bytes()
+
+
+def _close_archive(agent: SimulatedAgent, item_id: str = "001") -> CliResult:
+    offered = agent.next()
+    document = evidence_document(
+        plan_id="demo", item_id=item_id, stage="archive", attempt=offered["attempt"]
+    )
+    evidence = write_evidence(
+        agent.repo, "demo", f"item-{item_id}-archive-{offered['attempt']}.json", document
+    )
+    return agent.transition(
+        item_id, "archive", "passed", revision=offered["stateRevision"], evidence=evidence
+    )
+
+
+def _blocked(agent: SimulatedAgent, result: CliResult, code: str) -> None:
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert result.json()["error"]["code"] == code
+    item = plan_state(agent.repo)["items"]["001"]
+    assert (item["status"], item["stage"], item["blocker"]["code"]) == ("blocked", "archive", code)
+    assert plan_state(agent.repo)["status"] == "blocked"
+    assert b"- [x]" not in _plan_bytes(agent.repo)
+
+
+@pytest.fixture
+def agent(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> SimulatedAgent:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.open("001", "archive")
+    return agent
+
+
+def test_change_still_active(agent: SimulatedAgent) -> None:
+    _blocked(agent, _close_archive(agent), "gate.change_still_active")
+
+
+def test_two_archives(agent: SimulatedAgent) -> None:
+    agent._archive("sv-demo-001-step")
+    add_archive(agent.repo, "2026-01-01-sv-demo-001-step")
+
+    _blocked(agent, _close_archive(agent), "gate.archive_ambiguous")
+
+
+def test_archive_missing(agent: SimulatedAgent) -> None:
+    shutil.rmtree(agent.repo / CHANGES / "sv-demo-001-step")
+
+    _blocked(agent, _close_archive(agent), "gate.archive_missing")
+
+
+def test_unrelated_change_archived(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    add_change(initialized_repo, "sv-unrelated-change")
+    agent.open("001", "archive")
+    agent._archive("sv-demo-001-step")
+    agent._archive("sv-unrelated-change")
+
+    _blocked(agent, _close_archive(agent), "gate.unrelated_change_touched")
+
+
+def test_unrelated_change_created(agent: SimulatedAgent) -> None:
+    agent._archive("sv-demo-001-step")
+    add_change(agent.repo, "sv-new-change")
+
+    _blocked(agent, _close_archive(agent), "gate.unrelated_change_touched")
+
+
+def test_spec_merge_missing(agent: SimulatedAgent) -> None:
+    archive = agent.repo / CHANGES / "archive" / "2026-12-03-sv-demo-001-step"
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    (agent.repo / CHANGES / "sv-demo-001-step").rename(archive)
+    base = agent.repo / "openspec" / "specs" / "cap-001" / "spec.md"
+    base.parent.mkdir(parents=True)
+    base.write_text("# cap-001 Specification\n\n## Requirements\n\n### Requirement: Other\nX.\n")
+
+    result = _close_archive(agent)
+
+    _blocked(agent, result, "gate.specs_unconfirmed")
+    assert "cap-001: requirement `Item 001 behavior`" in result.stderr
+
+
+def test_archive_content_changed(agent: SimulatedAgent) -> None:
+    agent._archive("sv-demo-001-step")
+    (archive,) = (agent.repo / CHANGES / "archive").iterdir()
+    (archive / "design.md").write_text("# Design\n\nRewritten after verification.\n")
+
+    _blocked(agent, _close_archive(agent), "gate.archive_content_changed")
+
+
+def test_unrelated_specification_edited(agent: SimulatedAgent) -> None:
+    other = agent.repo / "openspec" / "specs" / "other" / "spec.md"
+    other.parent.mkdir(parents=True)
+    other.write_text("# other Specification\n")
+    agent._archive("sv-demo-001-step")
+
+    _blocked(agent, _close_archive(agent), "gate.inputs_changed")
+
+
+def test_source_edited_during_archive(agent: SimulatedAgent) -> None:
+    agent._archive("sv-demo-001-step")
+    (agent.repo / "src" / "item_001.txt").write_text("edited during archive\n")
+
+    result = _close_archive(agent)
+
+    _blocked(agent, result, "gate.inputs_changed")
+    assert "source" in result.stderr
+
+
+def test_merge_of_the_verified_delta_completes(agent: SimulatedAgent) -> None:
+    before = _plan_bytes(agent.repo)
+    agent._archive("sv-demo-001-step")
+
+    result = _close_archive(agent)
+
+    assert result.returncode == 0, result.stderr
+    document = result.json()
+    assert (document["status"], document["currentStage"]) == ("completed", "done")
+    state = plan_state(agent.repo)
+    item = state["items"]["001"]
+    assert item["archivePath"].startswith("openspec/changes/archive/")
+    assert item["archivePath"].endswith("-sv-demo-001-step")
+    assert item["verification"]["attempt"] == 1
+    assert item["definitionDigest"].startswith("sha256:")
+    assert item["completedAt"] == state["lastTransition"]["at"]
+    after = _plan_bytes(agent.repo)
+    differences = [index for index, (a, b) in enumerate(zip(before, after, strict=True)) if a != b]
+    assert len(differences) == 1
+    assert after[differences[0] : differences[0] + 1] == b"x"
+    intent = json.loads(
+        (agent.repo / "sinsekvo/.runtime/demo/intents/item-001-complete.json").read_text()
+    )
+    assert intent["operation"] == "complete-item"
+    assert intent["preOperation"]["archivePath"] == item["archivePath"]
+    assert intent["preOperation"]["checked"] is False
+    assert intent["preOperation"]["markerOffset"] == differences[0]
+    assert events_of(agent.repo)[-1]["type"] == "item.completed"
+
+
+def test_one_marker_byte_changes_for_the_middle_item(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.open("002", "archive")
+    validation_before = run_cli("plan", "validate", "demo", "--json", cwd=initialized_repo).json()
+    before = _plan_bytes(initialized_repo)
+    agent._archive("sv-demo-002-step")
+
+    assert _close_archive(agent, "002").returncode == 0
+
+    after = _plan_bytes(initialized_repo)
+    changed = [index for index, (a, b) in enumerate(zip(before, after, strict=True)) if a != b]
+    assert len(changed) == 1
+    items = {item["id"]: item for item in validation_before["items"]}
+    validation_after = run_cli("plan", "validate", "demo", "--json", cwd=initialized_repo).json()
+    assert validation_after["digest"] == validation_before["digest"]
+    assert validation_after["revision"] == validation_before["revision"]
+    checked = {item["id"]: item["checked"] for item in validation_after["items"]}
+    assert checked == {"001": True, "002": True, "003": False}
+    assert items["003"]["checked"] is False
+
+
+def test_plan_edited_concurrently(agent: SimulatedAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent._archive("sv-demo-001-step")
+    plan = agent.repo / PLAN
+
+    def edit_then_write(document: PlanDocument, item_id: str, *, checked: bool) -> bool:
+        plan.write_bytes(plan.read_bytes() + b"\nA foreign edit.\n")
+        return write_marker(document, item_id, checked=checked)
+
+    monkeypatch.setattr(completion, "write_marker", edit_then_write)
+
+    result = _close_archive(agent)
+
+    assert result.returncode == 3
+    assert result.json()["error"]["code"] == "plan.changed_on_disk"
+    assert plan.read_bytes().endswith(b"\nA foreign edit.\n")
+    assert b"- [x]" not in plan.read_bytes()
+    assert plan_state(agent.repo)["items"]["001"]["status"] == "completed"
+
+
+def test_approval_mismatch_at_completion_invalidates(
+    agent: SimulatedAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent._archive("sv-demo-001-step")
+    plan = agent.repo / PLAN
+    original = validate_with_state
+
+    def edit_then_validate(*args: Any, **kwargs: Any) -> Any:
+        plan.write_bytes(plan.read_bytes().replace(b"Implement step 3.", b"Step three."))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(completion, "validate_with_state", edit_then_validate)
+
+    result = _close_archive(agent)
+
+    assert result.returncode == 6
+    state = plan_state(agent.repo)
+    assert state["items"]["001"]["status"] == "completed"
+    assert (state["status"], state["approval"]) == ("proposed", None)
+    assert b"- [x]" not in plan.read_bytes()
+    assert not lock_path(agent.repo).exists()
+
+
+def _complete_items(repo: Path, fake: FakeOpenSpec, count: int = 2) -> SimulatedAgent:
+    agent = prepare(repo, fake, chained_items(count))
+    agent.advance_to(None, "verify")
+    return agent
+
+
+def test_plan_completed(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = _complete_items(initialized_repo, fake_openspec)
+
+    final = agent.drive()
+
+    assert final.next["disposition"] == "completed"
+    state = plan_state(initialized_repo)
+    assert state["status"] == "completed"
+    assert state["final"]["status"] == "completed"
+    metadata = json.loads((initialized_repo / "sinsekvo/plans/demo/metadata.json").read_text())
+    assert metadata["completion"] == {
+        "completedAt": state["completedAt"],
+        "digest": state["approval"]["digest"],
+        "digestVersion": 1,
+        "report": "report.md",
+    }
+    assert metadata["createdAt"] == metadata["updatedAt"] == state["completedAt"]
+    intent = json.loads(
+        (initialized_repo / "sinsekvo/.runtime/demo/intents/final-complete.json").read_text()
+    )
+    assert intent["operation"] == "record-completion"
+    assert intent["preOperation"]["report"] == "report.md"
+    assert events_of(initialized_repo)[-1]["type"] == "plan.completed"
+    assert lock_path(initialized_repo).exists()
+    assert agent.release().returncode == 0
+    assert plan_state(initialized_repo)["status"] == "completed"
+
+
+def test_existing_metadata_keeps_its_creation(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec, chained_items(1), start=False)
+    assert agent.cli("plan", "record", "demo", "--activity", "proposal").returncode == 0
+    created = json.loads((initialized_repo / "sinsekvo/plans/demo/metadata.json").read_text())
+    assert agent.start().returncode == 0
+
+    agent.drive()
+
+    metadata = json.loads((initialized_repo / "sinsekvo/plans/demo/metadata.json").read_text())
+    assert metadata["createdAt"] == created["createdAt"]
+    assert metadata["proposalRevisions"] == created["proposalRevisions"]
+    assert metadata["completion"]["completedAt"] == plan_state(initialized_repo)["completedAt"]
+
+
+def test_missing_report(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = _complete_items(initialized_repo, fake_openspec)
+    agent.script[("final", "verify", 1)] = "claim"
+
+    step = agent.step()
+
+    assert step.closed is not None
+    assert step.closed.returncode == 3
+    assert step.closed.json()["error"]["code"] == "gate.report_missing"
+    state = plan_state(initialized_repo)
+    assert (state["status"], state["completedAt"]) == ("blocked", None)
+    assert state["final"]["blocker"]["code"] == "gate.report_missing"
+
+
+def test_plan_criterion_unmapped(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = _complete_items(initialized_repo, fake_openspec)
+    agent.script[("final", "verify", 1)] = "omit-criterion"
+
+    step = agent.step()
+
+    assert step.closed is not None
+    assert step.closed.json()["error"]["code"] == "gate.criteria_unmapped"
+
+
+def test_failed_final_verification_with_every_box_checked(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _complete_items(initialized_repo, fake_openspec)
+    agent.script[("final", "verify", 1)] = "fail"
+
+    agent.step()
+
+    state = plan_state(initialized_repo)
+    assert (state["status"], state["completedAt"]) == ("blocked", None)
+    assert state["final"]["status"] == "blocked"
+    assert _plan_bytes(initialized_repo).count(b"- [x] Complete") == 2
+    assert not (initialized_repo / "sinsekvo/plans/demo/metadata.json").exists()
+    offered = agent.next()
+    assert (offered["disposition"], offered["target"], offered["stage"]) == (
+        "blocked",
+        "final",
+        "verify",
+    )
+
+
+def test_corrective_item_after_failed_final_verification(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _complete_items(initialized_repo, fake_openspec)
+    agent.script[("final", "verify", 1)] = "fail"
+    agent.script[("final", "verify", 2)] = "fail"
+    agent.step()
+    assert agent.release().returncode == 0
+    assert agent.start().returncode == 0
+    agent.step()
+    assert agent.release().returncode == 0
+    assert agent.start().json()["error"]["code"] == "run.blocked"
+
+    items = [
+        *chained_items(2),
+        ItemSpec("003", "sv-demo-003-fix", ("002",), title="Fix", prompt="Fix it.\n"),
+    ]
+    from tests.fixtures.engine import commit_all, write_demo_plan
+
+    plan_bytes = _plan_bytes(initialized_repo)
+    write_demo_plan(initialized_repo, items, revision=2)
+    rewritten = (
+        _plan_bytes(initialized_repo)
+        .replace(
+            b"- [ ] Complete\n- Change ID: sv-demo-001", b"- [x] Complete\n- Change ID: sv-demo-001"
+        )
+        .replace(
+            b"- [ ] Complete\n- Change ID: sv-demo-002", b"- [x] Complete\n- Change ID: sv-demo-002"
+        )
+    )
+    (initialized_repo / PLAN).write_bytes(rewritten)
+    assert plan_bytes != rewritten
+    commit_all(initialized_repo)
+    assert agent.approve().returncode == 0
+    assert agent.start().returncode == 0
+
+    offered = agent.next()
+    assert (offered["itemId"], offered["stage"]) == ("003", "explore")
+    assert b"- [ ] Complete\n- Change ID: sv-demo-003-fix" in _plan_bytes(initialized_repo)
+    reached = agent.advance_to(None, "verify")
+    assert reached["attempt"] == 3
+
+    assert agent.drive().next["disposition"] == "completed"
+
+
+def test_archive_gate_failure_after_the_archive_is_not_resumed(agent: SimulatedAgent) -> None:
+    agent._archive("sv-demo-001-step")
+    (agent.repo / "src" / "item_001.txt").write_text("edited during archive\n")
+    _blocked(agent, _close_archive(agent), "gate.inputs_changed")
+    assert agent.release().returncode == 0
+
+    refused = agent.start()
+
+    assert refused.returncode == 3
+    assert refused.json()["error"]["code"] == "run.blocked"
+    assert "[gate.inputs_changed]" in refused.stderr
+    assert plan_state(agent.repo)["items"]["001"]["blocker"]["code"] == "gate.inputs_changed"

@@ -16,6 +16,7 @@ from sinsekvo.errors import SinsekvoError
 from sinsekvo.openspec.adapter import OpenSpecAdapter
 
 Severity = Literal["error", "warning", "info"]
+Purpose = Literal["doctor", "execution"]
 CheckStatus = Literal["passed", "warning", "failed", "skipped"]
 
 FALLBACK_REMEDIATION = "resolve the reported problem, then run `sinsekvo doctor` again"
@@ -52,6 +53,7 @@ class DoctorContext:
 
     start: Path
     home: Path
+    purpose: Purpose = "doctor"
     root: Path | None = None
     loaded: LoadedConfig | None = None
     adapter: OpenSpecAdapter | None = None

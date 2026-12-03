@@ -7,13 +7,11 @@ changes, which is how a caller knows whether to write.
 """
 
 import json
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Any, Final, Literal, Self
 
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -23,9 +21,8 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from sinsekvo.core.atomic import atomic_write_bytes
-from sinsekvo.core.clock import format_timestamp, parse_timestamp
-from sinsekvo.core.hashing import DIGEST_PREFIX
-from sinsekvo.core.identifiers import validate_plan_id
+from sinsekvo.core.clock import format_timestamp
+from sinsekvo.core.fields import PlanIdText, RelativePathText, Sha256Value, Timestamp
 from sinsekvo.core.paths import validate_relative_path
 from sinsekvo.errors import BlockedError, InvalidInputError
 from sinsekvo.plans.digest import ApprovalDigest
@@ -39,50 +36,6 @@ METADATA_COMPLETED = "metadata.completed"
 
 _SCHEMA_VERSION_MEMBER = "schemaVersion"
 _PLAN_ID_MEMBER = "planId"
-_HEX_DIGITS = frozenset("0123456789abcdef")
-_SHA256_HEX_LENGTH = 64
-
-
-def _from_input_error(check: Callable[[str], object], value: str) -> None:
-    try:
-        check(value)
-    except InvalidInputError as error:
-        raise ValueError(error.message) from error
-
-
-def _canonical_timestamp(value: str) -> str:
-    try:
-        parsed = parse_timestamp(value)
-    except InvalidInputError as error:
-        raise ValueError(error.message) from error
-    if format_timestamp(parsed) != value:
-        raise ValueError("timestamp must be UTC in the form YYYY-MM-DDTHH:MM:SSZ")
-    return value
-
-
-def _sha256_value(value: str) -> str:
-    digits = value.removeprefix(DIGEST_PREFIX)
-    if (
-        not value.startswith(DIGEST_PREFIX)
-        or len(digits) != _SHA256_HEX_LENGTH
-        or not _HEX_DIGITS.issuperset(digits)
-    ):
-        raise ValueError("digest must have the form sha256:<64 lowercase hexadecimal digits>")
-    return value
-
-
-def _plan_id(value: str) -> str:
-    _from_input_error(validate_plan_id, value)
-    return value
-
-
-def _plan_relative_path(value: str) -> str:
-    _from_input_error(validate_relative_path, value)
-    return value
-
-
-Timestamp = Annotated[str, AfterValidator(_canonical_timestamp)]
-Sha256Value = Annotated[str, AfterValidator(_sha256_value)]
 
 
 class _Record(BaseModel):
@@ -117,14 +70,14 @@ class CompletionRecord(_Record):
     completed_at: Timestamp
     digest: Sha256Value
     digest_version: int = Field(ge=1)
-    report: Annotated[str, AfterValidator(_plan_relative_path)]
+    report: RelativePathText
 
 
 class PlanMetadata(_Record):
     """The content of ``metadata.json``, members in the order they are written."""
 
     schema_version: Literal[1]
-    plan_id: Annotated[str, AfterValidator(_plan_id)]
+    plan_id: PlanIdText
     created_at: Timestamp
     updated_at: Timestamp
     exploration: ExplorationRecord | None
@@ -224,10 +177,13 @@ def _create(plan_id: str, stamp: str) -> PlanMetadata:
     )
 
 
-def _open(metadata: PlanMetadata | None, plan_id: str, stamp: str) -> PlanMetadata:
-    """The metadata a transition starts from: the given one if it accepts changes, or a new one."""
+def open_metadata(metadata: PlanMetadata | None, plan_id: str, at: datetime) -> PlanMetadata:
+    """The metadata a transition starts from: the given one if it accepts changes, or a new one.
+
+    A new record is created with ``createdAt`` and ``updatedAt`` set to ``at``.
+    """
     if metadata is None:
-        return _create(plan_id, stamp)
+        return _create(plan_id, format_timestamp(at))
     if metadata.plan_id != plan_id:
         raise InvalidInputError(
             f"metadata of plan `{metadata.plan_id}` cannot record activity of plan `{plan_id}`",
@@ -260,7 +216,7 @@ def record_exploration(
 ) -> PlanMetadata:
     """Record the exploration document with ``digest``; unchanged when it is already recorded."""
     stamp = format_timestamp(at)
-    current = _open(metadata, plan_id, stamp)
+    current = open_metadata(metadata, plan_id, at)
     if current.exploration is not None and current.exploration.digest == digest:
         return current
     return _changed(current, stamp, exploration=ExplorationRecord(digest=digest, recorded_at=stamp))
@@ -279,7 +235,7 @@ def record_proposal(
     not the revision number, is what an approval binds to.
     """
     stamp = format_timestamp(at)
-    current = _open(metadata, plan_id, stamp)
+    current = open_metadata(metadata, plan_id, at)
     entry = ProposalRevision(
         revision=revision, digest=digest.value, digest_version=digest.version, recorded_at=stamp
     )

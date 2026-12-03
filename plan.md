@@ -126,7 +126,7 @@ Operating rules (they apply to every stage of this item):
 
 ### 003 — Execution engine: locking, state, approval, transitions and completion
 
-- [ ] Complete
+- [x] Complete
 - Change ID: sv-sinsekvo-mvp-003-execution-engine
 - Depends on: 001, 002
 

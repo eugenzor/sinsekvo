@@ -1,18 +1,26 @@
 """The ``sinsekvo`` command line."""
 
+import contextlib
+import sys
+from collections.abc import Iterator
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
 from sinsekvo import __version__
-from sinsekvo.config import default_config, load_config
-from sinsekvo.core.paths import ProjectLayout, find_repository_root, resolve_within
+from sinsekvo.core.clock import utc_now
 from sinsekvo.diagnostics.checks import run_doctor
 from sinsekvo.errors import ExitCode
+from sinsekvo.execution.approval import approve_plan
+from sinsekvo.execution.dispatch import next_disposition, stage_context
+from sinsekvo.execution.plan_access import Workspace, recorded_ownership
+from sinsekvo.execution.session import PreflightFailedError, end_run, run_heartbeat, start_run
+from sinsekvo.execution.transitions import TransitionRequest, run_transition
 from sinsekvo.installer.initialize import initialize
 from sinsekvo.output import command_errors, diagnostic, emit_json, emit_text
+from sinsekvo.persistence.lock import command_lock
 from sinsekvo.plans.service import PlanInvalidError, record_activity, validate_plan
 
 app = typer.Typer(
@@ -25,11 +33,19 @@ app = typer.Typer(
 
 plan_app = typer.Typer(
     name="plan",
-    help="Validate plan documents and record plan activity.",
+    help="Validate, approve and record activity of plan documents.",
     add_completion=False,
     no_args_is_help=True,
 )
 app.add_typer(plan_app)
+
+run_app = typer.Typer(
+    name="run",
+    help="Start, drive and end an execution run of an approved plan.",
+    add_completion=False,
+    no_args_is_help=True,
+)
+app.add_typer(run_app)
 
 JsonOption = Annotated[
     bool,
@@ -39,6 +55,48 @@ PlanIdArgument = Annotated[
     str,
     typer.Argument(help="Name of the plan's directory in sinsekvo/plans/."),
 ]
+RunIdOption = Annotated[
+    str,
+    typer.Option("--run-id", help="The run ID that `sinsekvo run start` printed."),
+]
+RunTokenOption = Annotated[
+    str,
+    typer.Option(
+        "--run-token",
+        envvar="SINSEKVO_RUN_TOKEN",
+        show_envvar=True,
+        help="The run token that `sinsekvo run start` printed.",
+    ),
+]
+
+
+ItemIdArgument = Annotated[
+    str | None,
+    typer.Argument(help="The item ID; omit it and pass --final for the final stage."),
+]
+FinalOption = Annotated[
+    bool,
+    typer.Option("--final", help="Address the final verification stage instead of an item."),
+]
+
+
+class StageChoice(StrEnum):
+    """The stages ``run transition`` accepts."""
+
+    EXPLORE = "explore"
+    PROPOSE = "propose"
+    APPLY = "apply"
+    VERIFY = "verify"
+    ARCHIVE = "archive"
+
+
+class OutcomeChoice(StrEnum):
+    """The outcomes ``run transition`` accepts."""
+
+    STARTED = "started"
+    PASSED = "passed"
+    FAILED = "failed"
+    BLOCKED = "blocked"
 
 
 class PlanActivity(StrEnum):
@@ -100,22 +158,34 @@ def doctor(json_output: JsonOption = False) -> None:
         raise typer.Exit(int(ExitCode.INCOMPATIBLE_ENVIRONMENT))
 
 
-def _plan_context() -> tuple[ProjectLayout, Path]:
-    """The layout of the current repository and its OpenSpec directory."""
-    layout = ProjectLayout(find_repository_root(Path.cwd()))
-    if layout.config_path.is_file():
-        config = load_config(layout.config_path, root=layout.root).config
-    else:
-        config = default_config().config
-    return layout, resolve_within(layout.root, config.openspec.root)
+@contextlib.contextmanager
+def _plan_diagnostics() -> Iterator[None]:
+    """Print the findings behind an invalid plan or a failed preflight, then re-raise."""
+    try:
+        yield
+    except PlanInvalidError as error:
+        for finding in error.result.diagnostics:
+            diagnostic(finding.to_stderr())
+        raise
+    except PreflightFailedError as error:
+        for check in error.findings:
+            diagnostic(f"{check.severity}: [{check.check}] {check.message}")
+            if check.remediation is not None:
+                diagnostic(f"fix: {check.remediation}")
+        raise
 
 
 @plan_app.command("validate")
 @command_errors
 def plan_validate(plan_id: PlanIdArgument, json_output: JsonOption = False) -> None:
     """Validate a plan and report its items and approval digest. Changes nothing."""
-    layout, openspec_dir = _plan_context()
-    result = validate_plan(layout, plan_id, openspec_dir=openspec_dir)
+    workspace = Workspace.discover(Path.cwd())
+    result = validate_plan(
+        workspace.layout,
+        plan_id,
+        openspec_dir=workspace.openspec_dir,
+        owned_change_ids=recorded_ownership(workspace, plan_id),
+    )
     if json_output:
         for finding in result.diagnostics:
             diagnostic(finding.to_stderr())
@@ -125,6 +195,29 @@ def plan_validate(plan_id: PlanIdArgument, json_output: JsonOption = False) -> N
             emit_text(line)
     if not result.valid:
         raise typer.Exit(int(ExitCode.INVALID_INPUT))
+
+
+@plan_app.command("approve")
+@command_errors
+def plan_approve(
+    plan_id: PlanIdArgument,
+    digest: Annotated[
+        str,
+        typer.Option(
+            "--digest",
+            help="The approval digest `plan validate` reported: sha256:<hex> or the hex digits.",
+        ),
+    ],
+    json_output: JsonOption = False,
+) -> None:
+    """Approve the reviewed content of a plan by its digest."""
+    workspace = Workspace.discover(Path.cwd())
+    with _plan_diagnostics():
+        result = approve_plan(workspace, plan_id, digest, utc_now())
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        emit_text(result.to_text())
 
 
 @plan_app.command("record")
@@ -138,13 +231,208 @@ def plan_record(
     json_output: JsonOption = False,
 ) -> None:
     """Record exploration or proposal activity of a plan in its metadata.json."""
-    layout, openspec_dir = _plan_context()
-    try:
-        result = record_activity(layout, plan_id, activity.value, openspec_dir=openspec_dir)
-    except PlanInvalidError as error:
-        for finding in error.result.diagnostics:
-            diagnostic(finding.to_stderr())
-        raise
+    workspace = Workspace.discover(Path.cwd())
+    with (
+        _plan_diagnostics(),
+        command_lock(workspace.layout, plan_id=plan_id, command="plan record", at=utc_now()),
+    ):
+        result = record_activity(
+            workspace.layout, plan_id, activity.value, openspec_dir=workspace.openspec_dir
+        )
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        emit_text(result.to_text())
+
+
+@run_app.command("start")
+@command_errors
+def run_start(
+    plan_id: PlanIdArgument,
+    approve_baseline: Annotated[
+        bool,
+        typer.Option(
+            "--approve-baseline",
+            help=(
+                "On the first start, record the uncommitted changes of the worktree as the "
+                "approved baseline instead of refusing to start."
+            ),
+        ),
+    ] = False,
+    json_output: JsonOption = False,
+) -> None:
+    """Start a run of an approved plan, or continue it; never resets progress."""
+    workspace = Workspace.discover(Path.cwd())
+    with _plan_diagnostics():
+        result = start_run(
+            workspace,
+            plan_id,
+            approve_baseline=approve_baseline,
+            start=Path.cwd(),
+            home=Path.home(),
+            at=utc_now(),
+        )
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        for line in result.to_text():
+            emit_text(line)
+
+
+@run_app.command("heartbeat")
+@command_errors
+def run_heartbeat_command(
+    plan_id: PlanIdArgument,
+    run_id: RunIdOption,
+    run_token: RunTokenOption,
+    json_output: JsonOption = False,
+) -> None:
+    """Refresh the heartbeat of the active run's lock."""
+    workspace = Workspace.discover(Path.cwd())
+    result = run_heartbeat(workspace, plan_id, run_id, run_token, utc_now())
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        emit_text(f"Heartbeat of run {run_id} recorded at {result.heartbeat_at}")
+
+
+def _end_run(
+    plan_id: str,
+    run_id: str,
+    run_token: str,
+    json_output: bool,
+    reason: Literal["paused", "released"],
+) -> None:
+    workspace = Workspace.discover(Path.cwd())
+    result = end_run(workspace, plan_id, run_id, run_token, utc_now(), reason)
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        emit_text(f"Run {run_id} of plan {plan_id} {reason}; status {result.status}")
+
+
+@run_app.command("pause")
+@command_errors
+def run_pause(
+    plan_id: PlanIdArgument,
+    run_id: RunIdOption,
+    run_token: RunTokenOption,
+    json_output: JsonOption = False,
+) -> None:
+    """End the active run cooperatively; a later `run start` continues it."""
+    _end_run(plan_id, run_id, run_token, json_output, "paused")
+
+
+@run_app.command("release")
+@command_errors
+def run_release(
+    plan_id: PlanIdArgument,
+    run_id: RunIdOption,
+    run_token: RunTokenOption,
+    json_output: JsonOption = False,
+) -> None:
+    """End the active run and release the repository lock; progress is kept."""
+    _end_run(plan_id, run_id, run_token, json_output, "released")
+
+
+@run_app.command("next")
+@command_errors
+def run_next(
+    plan_id: PlanIdArgument,
+    run_id: RunIdOption,
+    json_output: JsonOption = False,
+) -> None:
+    """Report the next item and stage, or a blocked or completed disposition. Changes nothing."""
+    workspace = Workspace.discover(Path.cwd())
+    with _plan_diagnostics():
+        result = next_disposition(workspace, plan_id, run_id)
+    if json_output:
+        emit_json(result)
+        return
+    if result["disposition"] == "stage":
+        target = "final stage" if result["itemId"] is None else f"item {result['itemId']}"
+        emit_text(
+            f"Next: {target}, stage {result['stage']}, attempt {result['attempt']}"
+            f"{' (open)' if result['attemptOpen'] else ''}: {result['worker']} "
+            f"({result['model']}, {result['effort']}); state revision {result['stateRevision']}"
+        )
+    elif result["disposition"] == "blocked":
+        emit_text(f"Blocked at {result['stage']}: [{result['code']}] {result['message']}")
+    else:
+        emit_text(f"Completed at {result['completedAt']}")
+
+
+@run_app.command("context")
+@command_errors
+def run_context(
+    plan_id: PlanIdArgument,
+    item_id: ItemIdArgument = None,
+    final: FinalOption = False,
+    json_output: JsonOption = False,
+) -> None:
+    """Report the exact context of a target's current stage. Changes nothing."""
+    workspace = Workspace.discover(Path.cwd())
+    with _plan_diagnostics():
+        result = stage_context(workspace, plan_id, item_id, final=final)
+    if json_output:
+        emit_json(result)
+        return
+    target = "final stage" if result["itemId"] is None else f"item {result['itemId']}"
+    emit_text(f"{target} of plan {plan_id}: stage {result['stage']}, attempt {result['attempt']}")
+    emit_text(f"Plan: {result['planPath']}")
+    emit_text(f"Evidence: {result['evidencePath']}")
+    if result["prompt"] is not None:
+        emit_text("Prompt:")
+        sys.stdout.write(result["prompt"])
+
+
+@run_app.command("transition")
+@command_errors
+def run_transition_command(
+    plan_id: PlanIdArgument,
+    run_id: RunIdOption,
+    run_token: RunTokenOption,
+    expected_revision: Annotated[
+        int,
+        typer.Option("--expected-revision", help="The state revision the request is based on."),
+    ],
+    stage: Annotated[StageChoice, typer.Option("--stage", help="The target's current stage.")],
+    outcome: Annotated[OutcomeChoice, typer.Option("--outcome", help="What happened.")],
+    item_id: ItemIdArgument = None,
+    final: FinalOption = False,
+    evidence: Annotated[
+        str | None,
+        typer.Option("--evidence", help="Evidence file inside the plan's evidence directory."),
+    ] = None,
+    observed_model: Annotated[
+        str | None,
+        typer.Option("--observed-model", help="The model the worker actually ran with, if known."),
+    ] = None,
+    observed_effort: Annotated[
+        str | None,
+        typer.Option(
+            "--observed-effort", help="The effort the worker actually ran with, if known."
+        ),
+    ] = None,
+    json_output: JsonOption = False,
+) -> None:
+    """Record a stage transition of an item or of the final stage."""
+    workspace = Workspace.discover(Path.cwd())
+    request = TransitionRequest(
+        plan_id=plan_id,
+        item_id=item_id,
+        final=final,
+        run_id=run_id,
+        run_token=run_token,
+        expected_revision=expected_revision,
+        stage=stage.value,
+        outcome=outcome.value,
+        evidence=evidence,
+        observed_model=observed_model,
+        observed_effort=observed_effort,
+    )
+    with _plan_diagnostics():
+        result = run_transition(workspace, request, utc_now())
     if json_output:
         emit_json(result.to_json())
     else:

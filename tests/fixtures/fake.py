@@ -71,18 +71,25 @@ class FakeOpenSpec:
         )
         self._save()
 
-    def invocations(self) -> list[list[str]]:
-        """The argument lists of every invocation so far, oldest first."""
+    def _entries(self) -> list[dict[str, Any]]:
         log = self.state_dir / "invocations.jsonl"
         if not log.exists():
             return []
-        return [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()]
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
-    def only_read_commands_were_used(self) -> bool:
-        """Whether every recorded invocation is one of the read-only commands."""
+    def invocations(self) -> list[list[str]]:
+        """The argument lists of every invocation so far, oldest first."""
+        return [entry["argv"] for entry in self._entries()]
+
+    def invocations_by(self, actor: str | None) -> list[list[str]]:
+        """The invocations made with ``FAKE_OPENSPEC_ACTOR`` set to ``actor``; ``None``: unset."""
+        return [entry["argv"] for entry in self._entries() if entry.get("actor") == actor]
+
+    def only_read_commands_were_used(self, actor: str | None = None) -> bool:
+        """Whether every invocation without an actor (or by ``actor``) is a read-only command."""
         return all(
             any(argv[: len(command)] == command for command in READ_ONLY_COMMANDS)
-            for argv in self.invocations()
+            for argv in self.invocations_by(actor)
         )
 
 

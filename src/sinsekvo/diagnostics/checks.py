@@ -6,8 +6,16 @@ from typing import Any
 from sinsekvo.agents.router import resolve_routes
 from sinsekvo.config import LoadedConfig, default_config, load_config
 from sinsekvo.core.paths import ProjectLayout, find_repository_root
-from sinsekvo.diagnostics.registry import Check, DoctorContext, Finding, Report, run_checks
-from sinsekvo.errors import InvalidInputError
+from sinsekvo.diagnostics.registry import (
+    Check,
+    DoctorContext,
+    Finding,
+    Purpose,
+    Report,
+    run_checks,
+)
+from sinsekvo.errors import IncompatibleEnvironmentError, InvalidInputError
+from sinsekvo.execution.worktree import is_work_tree
 from sinsekvo.openspec.adapter import INIT_REMEDIATION, OpenSpecAdapter
 from sinsekvo.openspec.compat import (
     SUPPORTED_RANGE,
@@ -29,6 +37,8 @@ OPENSPEC_ROOT = "openspec.root"
 OPENSPEC_SCHEMA = "openspec.schema"
 OPENSPEC_RESPONSES = "openspec.responses"
 OPENSPEC_WORKFLOWS = "openspec.workflows"
+REPOSITORY_GIT = "repository.git"
+EXECUTION_POLICY = "execution.policy"
 
 RESTORE_SKILLS_REMEDIATION = (
     "restore OpenSpec's workflow skills with `openspec update`, or install them with "
@@ -246,6 +256,39 @@ def check_openspec_workflows(context: DoctorContext) -> list[Finding]:
     return findings
 
 
+def check_repository_git(context: DoctorContext) -> list[Finding]:
+    root = _root(context)
+    try:
+        inside = is_work_tree(root)
+        problem = None if inside else f"{root} is not inside a Git work tree"
+    except IncompatibleEnvironmentError as error:
+        problem = error.message
+    if problem is None:
+        return []
+    return [
+        Finding(
+            REPOSITORY_GIT,
+            "error" if context.purpose == "execution" else "warning",
+            f"{problem}; `sinsekvo run start` requires Git",
+            "run Sinsekvo inside a Git work tree (`git init`) with Git on the search path",
+        )
+    ]
+
+
+def check_execution_policy(context: DoctorContext) -> list[Finding]:
+    if _loaded(context).config.execution.stop_on_failure:
+        return []
+    return [
+        Finding(
+            EXECUTION_POLICY,
+            "error",
+            "`execution.stop_on_failure` is false, but execution is sequential and always stops "
+            "at the first blocked item, so the setting cannot be honored",
+            "set `execution.stop_on_failure: true` in sinsekvo/config.yaml",
+        )
+    ]
+
+
 def default_checks() -> list[Check]:
     """The registered checks in execution order. Later components append to it."""
     return [
@@ -260,10 +303,17 @@ def default_checks() -> list[Check]:
         Check(OPENSPEC_SCHEMA, check_openspec_schema, (OPENSPEC_ROOT,)),
         Check(OPENSPEC_RESPONSES, check_openspec_responses, (OPENSPEC_ROOT,)),
         Check(OPENSPEC_WORKFLOWS, check_openspec_workflows, (REPOSITORY_ROOT,)),
+        Check(REPOSITORY_GIT, check_repository_git, (REPOSITORY_ROOT,)),
+        Check(EXECUTION_POLICY, check_execution_policy, (CONFIG_VALID,)),
     ]
 
 
-def run_doctor(start: Path, home: Path) -> Report:
-    """Run every registered check for the repository that contains ``start``."""
-    context = DoctorContext(start=start, home=home, facts=_initial_facts())
+def run_doctor(start: Path, home: Path, purpose: Purpose = "doctor") -> Report:
+    """Run every registered check for the repository that contains ``start``.
+
+    Execution preflight runs the same checks with the ``execution`` purpose,
+    under which a check may treat a finding as blocking that is only a
+    warning for ``doctor``.
+    """
+    context = DoctorContext(start=start, home=home, purpose=purpose, facts=_initial_facts())
     return run_checks(context, default_checks())
