@@ -85,6 +85,7 @@ def _record_run(layout: ProjectLayout, run_id: str, *, ended: bool) -> None:
         config_digest=DIGEST,
         routing={"apply": Route(worker="sinsekvo-apply", model="opus", effort="medium")},
         assets_digest=None,
+        skill_versions={},
         acknowledged_provenance=None,
     )
     state.runs = [record]
@@ -419,3 +420,33 @@ def test_exactly_one_concurrent_takeover_succeeds(layout: ProjectLayout) -> None
     outcomes = [process.communicate(timeout=60)[0].strip() for process in processes]
 
     assert sorted(outcomes) == ["acquired"] + ["refused"] * 5
+
+
+def test_abandoned_lock_without_a_plan_is_taken_over(layout: ProjectLayout) -> None:
+    acquire(layout, kind="command", plan_id=None, command="update", at=MOMENT)
+    _rewrite(layout, owner_pid=dead_pid())
+    state = read_lock(layout)
+
+    assert classify_owner(layout, state).verdict == "inactive"
+    acquired = acquire_or_take_over(
+        layout, kind="command", plan_id=None, command="update", at=MOMENT
+    )
+    assert acquired.replaced is not None
+    assert acquired.replaced.plan_id is None
+    assert acquired.record.command == "update"
+    release(layout, acquired.record)
+
+
+def test_conflict_with_an_abandoned_lock_without_a_plan_keeps_the_placeholder(
+    layout: ProjectLayout,
+) -> None:
+    acquire(layout, kind="command", plan_id=None, command="update", at=MOMENT)
+    _rewrite(layout, owner_pid=dead_pid())
+
+    with pytest.raises(LockConflictError) as caught:
+        acquire(layout, kind="command", plan_id="demo", command="archive", at=MOMENT)
+
+    assert caught.value.code == "lock.abandoned"
+    assert caught.value.remediation is not None
+    assert "`sinsekvo run recover <plan-id>`" in caught.value.remediation
+    assert "None" not in caught.value.message

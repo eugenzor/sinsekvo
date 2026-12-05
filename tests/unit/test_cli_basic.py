@@ -38,7 +38,7 @@ def test_only_implemented_commands_are_registered() -> None:
             for command in application.registered_commands
         ]
 
-    assert names(app) == ["init", "doctor", "archive", "status", "list"]
+    assert names(app) == ["init", "update", "doctor", "archive", "status", "list"]
     assert [group.typer_instance for group in app.registered_groups] == [plan_app, run_app]
     assert (plan_app.info.name, run_app.info.name) == ("plan", "run")
     assert names(plan_app) == ["validate", "approve", "record"]
@@ -63,7 +63,7 @@ def test_help_lists_the_plan_and_run_commands(tmp_path: Path) -> None:
     start = run_cli("run", "start", "--help", cwd=tmp_path)
 
     assert root.returncode == plan.returncode == run.returncode == start.returncode == 0
-    for command in ("init", "doctor", "plan", "run", "status", "list", "archive"):
+    for command in ("init", "update", "doctor", "plan", "run", "status", "list", "archive"):
         assert command in root.stdout
     for command in ("validate", "approve", "record"):
         assert command in plan.stdout

@@ -80,6 +80,8 @@ class RunRecord(RuntimeRecord):
     config_digest: Sha256Value
     routing: dict[StageName, Route]
     assets_digest: Sha256Value | None
+    # The managed skill versions of the provider's adapter, by skill name.
+    skill_versions: dict[str, str]
     acknowledged_provenance: Sha256Value | None
 
 

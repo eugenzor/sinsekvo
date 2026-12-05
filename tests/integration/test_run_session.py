@@ -63,6 +63,7 @@ def test_first_start(initialized_repo: Path) -> None:
         "provenanceDigest",
         "acknowledgedProvenance",
         "routing",
+        "skillVersions",
         "baseline",
         "resumed",
         "resumedTargets",
@@ -77,6 +78,7 @@ def test_first_start(initialized_repo: Path) -> None:
         None,
         None,
     )
+    assert document["skillVersions"] == {}
     assert document["provenanceDigest"].startswith("sha256:")
     assert (document["status"], document["resumed"], document["stateRevision"]) == (
         "running",

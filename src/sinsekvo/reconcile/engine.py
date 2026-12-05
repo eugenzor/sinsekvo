@@ -20,6 +20,7 @@ from sinsekvo.execution.plan_access import check_approval
 from sinsekvo.execution.policy import open_attempt
 from sinsekvo.execution.provenance import snapshot_differences, snapshot_of
 from sinsekvo.persistence.intents import read_intent
+from sinsekvo.persistence.lock import lock_subject
 from sinsekvo.persistence.state import ItemState, PlanState, event_gap
 from sinsekvo.plans.models import PlanDocument, PlanItem
 from sinsekvo.reconcile import findings as codes
@@ -380,12 +381,13 @@ class _Engine:
             return
         record = observation.lock.record
         if ownership.verdict == "inactive" and record is not None:
+            plan_id = record.plan_id or observation.plan_id
             self.add(
                 codes.LOCK_ABANDONED,
                 "repair",
-                f"the repository lock {record.lock_id} of plan `{record.plan_id}` was left "
+                f"the repository lock {record.lock_id} of {lock_subject(record)} was left "
                 f"behind: {ownership.reason}",
-                remediation=f"run `sinsekvo run recover {record.plan_id}` or invoke Apply again",
+                remediation=f"run `sinsekvo run recover {plan_id}` or invoke Apply again",
                 lockId=record.lock_id,
             )
         elif ownership.verdict == "ambiguous":

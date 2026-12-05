@@ -72,6 +72,8 @@ def test_json_output_is_one_object_with_stages_digest_and_openspec(
         "findings",
         "configuration",
         "openspec",
+        "assets",
+        "host",
     }
     assert list(document["configuration"]["stages"]) == [
         "apply",

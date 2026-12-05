@@ -26,6 +26,9 @@ from sinsekvo.execution.session import (
 )
 from sinsekvo.execution.transitions import TransitionRequest, run_transition
 from sinsekvo.installer.initialize import initialize
+from sinsekvo.installer.legacy import MIGRATE_OPTION
+from sinsekvo.installer.sync import AssetConflictError
+from sinsekvo.installer.update import update as update_installation
 from sinsekvo.output import command_errors, diagnostic, emit_json, emit_text
 from sinsekvo.persistence.lock import command_lock
 from sinsekvo.plans.service import PlanInvalidError, record_activity, validate_plan
@@ -162,11 +165,37 @@ def main(
     """Orchestrate sequences of OpenSpec changes."""
 
 
+@contextlib.contextmanager
+def _asset_diagnostics() -> Iterator[None]:
+    """Print each conflicting managed file and its resolution, then re-raise."""
+    try:
+        yield
+    except AssetConflictError as error:
+        for item in error.conflicts:
+            diagnostic(f"conflict: {item.path}: {item.message}")
+            if item.remediation is not None:
+                diagnostic(f"fix: {item.remediation}")
+        raise
+
+
 @app.command()
 @command_errors
-def init(json_output: JsonOption = False) -> None:
-    """Prepare this OpenSpec repository for Sinsekvo."""
-    result = initialize(Path.cwd(), Path.home())
+def init(
+    tools: Annotated[
+        str | None,
+        typer.Option(
+            "--tools",
+            help=(
+                "Comma-separated agent tools to install assets for: claude, codex. Without it "
+                "the installed selection is kept, and Claude Code is used on a first run."
+            ),
+        ),
+    ] = None,
+    json_output: JsonOption = False,
+) -> None:
+    """Prepare this OpenSpec repository for Sinsekvo and install its agent assets."""
+    with _asset_diagnostics():
+        result = initialize(Path.cwd(), Path.home(), tools, at=utc_now())
     for warning in result.warnings:
         diagnostic(f"warning: {warning}")
     if json_output:
@@ -174,6 +203,54 @@ def init(json_output: JsonOption = False) -> None:
     else:
         for line in result.to_text():
             emit_text(line)
+
+
+@app.command()
+@command_errors
+def update(
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Report what update would change and exit with 3 if anything; change nothing.",
+        ),
+    ] = False,
+    migrate_legacy_verify: Annotated[
+        bool,
+        typer.Option(
+            MIGRATE_OPTION,
+            help=(
+                "Move a legacy `openspec.models.verify` entry to `verification` and rewrite "
+                "sinsekvo/config.yaml; values and key order are kept, YAML comments are not."
+            ),
+        ),
+    ] = False,
+    take_over_lock: TakeOverLockOption = None,
+    json_output: JsonOption = False,
+) -> None:
+    """Synchronize the managed skills and agent definitions with the installed package."""
+    result = update_installation(
+        Path.cwd(),
+        check=check,
+        migrate_legacy_verify=migrate_legacy_verify,
+        take_over_lock=take_over_lock,
+        at=utc_now(),
+    )
+    for plan in result.legacy:
+        diagnostic(f"warning: {plan.message()}")
+    for item in result.plan.conflicts:
+        diagnostic(f"conflict: {item.path}: {item.message}")
+        if item.remediation is not None:
+            diagnostic(f"fix: {item.remediation}")
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        for line in result.to_text():
+            emit_text(line)
+    failure = result.failure
+    if failure is not None:
+        diagnostic(f"error: [{failure[0]}] {failure[1]}")
+        raise typer.Exit(int(result.exit_code))
 
 
 @app.command()

@@ -142,6 +142,7 @@ def _runs(events: list[Event], at: str) -> tuple[list[RunRecord], Baseline | Non
                 config_digest=data["configDigest"],
                 routing=routing,
                 assets_digest=data.get("assetsDigest"),
+                skill_versions=dict(data.get("skillVersions") or {}),
                 acknowledged_provenance=data.get("acknowledgedProvenance"),
             )
             if baseline is None and data.get("baseline") is not None:

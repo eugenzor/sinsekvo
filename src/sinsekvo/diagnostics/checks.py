@@ -3,9 +3,27 @@
 from pathlib import Path
 from typing import Any
 
+from sinsekvo.agents.overrides import HostEnvironment
 from sinsekvo.agents.router import resolve_routes
 from sinsekvo.config import LoadedConfig, default_config, load_config
 from sinsekvo.core.paths import ProjectLayout, find_repository_root
+from sinsekvo.diagnostics.assets import (
+    ASSETS_CONFLICTS,
+    ASSETS_DEFINITIONS,
+    ASSETS_FILES,
+    ASSETS_MANIFEST,
+    HOST_OVERRIDES,
+    ROUTING_CAPABILITIES,
+    ROUTING_CODEX,
+    check_assets_conflicts,
+    check_assets_definitions,
+    check_assets_files,
+    check_assets_manifest,
+    check_host_overrides,
+    check_routing_capabilities,
+    check_routing_codex,
+    initial_asset_facts,
+)
 from sinsekvo.diagnostics.registry import (
     Check,
     DoctorContext,
@@ -16,6 +34,7 @@ from sinsekvo.diagnostics.registry import (
 )
 from sinsekvo.errors import IncompatibleEnvironmentError, InvalidInputError
 from sinsekvo.execution.worktree import is_work_tree
+from sinsekvo.installer.bundle import Bundle
 from sinsekvo.openspec.adapter import INIT_REMEDIATION, OpenSpecAdapter
 from sinsekvo.openspec.compat import (
     SUPPORTED_RANGE,
@@ -60,6 +79,7 @@ def _initial_facts() -> dict[str, Any]:
             "schema": None,
             "workflows": [],
         },
+        **initial_asset_facts(),
     }
 
 
@@ -305,15 +325,37 @@ def default_checks() -> list[Check]:
         Check(OPENSPEC_WORKFLOWS, check_openspec_workflows, (REPOSITORY_ROOT,)),
         Check(REPOSITORY_GIT, check_repository_git, (REPOSITORY_ROOT,)),
         Check(EXECUTION_POLICY, check_execution_policy, (CONFIG_VALID,)),
+        Check(ROUTING_CAPABILITIES, check_routing_capabilities, (ROUTING_STAGES,)),
+        Check(ROUTING_CODEX, check_routing_codex, (CONFIG_VALID,)),
+        Check(ASSETS_MANIFEST, check_assets_manifest, (PROJECT_LAYOUT, CONFIG_VALID)),
+        Check(ASSETS_FILES, check_assets_files, (ASSETS_MANIFEST,)),
+        Check(ASSETS_DEFINITIONS, check_assets_definitions, (ASSETS_MANIFEST,)),
+        Check(ASSETS_CONFLICTS, check_assets_conflicts, (ASSETS_MANIFEST,)),
+        Check(HOST_OVERRIDES, check_host_overrides, (ROUTING_STAGES,)),
     ]
 
 
-def run_doctor(start: Path, home: Path, purpose: Purpose = "doctor") -> Report:
+def run_doctor(
+    start: Path,
+    home: Path,
+    purpose: Purpose = "doctor",
+    *,
+    bundle: Bundle | None = None,
+    host: HostEnvironment | None = None,
+) -> Report:
     """Run every registered check for the repository that contains ``start``.
 
     Execution preflight runs the same checks with the ``execution`` purpose,
     under which a check may treat a finding as blocking that is only a
-    warning for ``doctor``.
+    warning for ``doctor``. ``bundle`` and ``host`` default to the installed
+    package's bundle and this machine's Claude Code environment.
     """
-    context = DoctorContext(start=start, home=home, purpose=purpose, facts=_initial_facts())
+    context = DoctorContext(
+        start=start,
+        home=home,
+        purpose=purpose,
+        bundle=bundle,
+        host=host,
+        facts=_initial_facts(),
+    )
     return run_checks(context, default_checks())

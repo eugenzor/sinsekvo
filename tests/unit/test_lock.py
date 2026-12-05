@@ -312,3 +312,44 @@ def test_mutex_is_free_after_the_holder_exits(tmp_path: Path) -> None:
 
     with state_mutex(path, timeout=1):
         pass
+
+
+def test_command_lock_without_a_plan(layout: ProjectLayout) -> None:
+    with command_lock(layout, plan_id=None, command="update", at=MOMENT):
+        document = json.loads(_lock_bytes(layout))
+
+    assert document["kind"] == "command"
+    assert document["command"] == "update"
+    assert document["planId"] is None
+    assert document["owner"]["pid"] == os.getpid()
+    assert document["createdByPid"] == os.getpid()
+    assert not (layout.runtime_dir / "repository.lock").exists()
+
+
+def test_conflict_with_a_command_that_has_no_plan(layout: ProjectLayout) -> None:
+    with command_lock(layout, plan_id=None, command="update", at=MOMENT):
+        before = _lock_bytes(layout)
+        with pytest.raises(LockConflictError) as caught:
+            acquire(layout, kind="command", plan_id="demo", command="plan approve", at=MOMENT)
+        after = _lock_bytes(layout)
+
+    assert caught.value.code == "lock.held"
+    assert caught.value.exit_code == 5
+    assert "held by `sinsekvo update` (lock" in caught.value.message
+    assert "for plan" not in caught.value.message
+    assert before == after
+
+
+def test_run_lock_needs_a_plan(layout: ProjectLayout) -> None:
+    credentials = new_run_credentials()
+
+    with pytest.raises(ValueError, match="belongs to a plan"):
+        acquire(
+            layout,
+            kind="run",
+            plan_id=None,
+            command="run start",
+            at=MOMENT,
+            run_id=credentials.run_id,
+            token=credentials.token,
+        )

@@ -9,6 +9,7 @@ import pytest
 from sinsekvo.config import load_config
 from sinsekvo.diagnostics.checks import run_doctor
 from sinsekvo.diagnostics.registry import Finding, Report
+from tests.fixtures.config_edit import synchronize
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.repos import install_required_skills
 
@@ -26,6 +27,13 @@ ALL_CHECKS = [
     "openspec.workflows",
     "repository.git",
     "execution.policy",
+    "routing.capabilities",
+    "routing.codex",
+    "assets.manifest",
+    "assets.files",
+    "assets.definitions",
+    "assets.conflicts",
+    "host.overrides",
 ]
 
 
@@ -106,9 +114,13 @@ def test_repository_not_initialized(
 
     statuses = _statuses(report)
     assert statuses["project.layout"] == "failed"
-    assert [status for check, status in statuses.items() if check != "project.layout"] == [
-        "passed"
-    ] * 12
+    asset_checks = ("assets.manifest", "assets.files", "assets.definitions", "assets.conflicts")
+    assert [statuses[check] for check in asset_checks] == ["skipped"] * 4
+    assert [
+        status
+        for check, status in statuses.items()
+        if check != "project.layout" and check not in asset_checks
+    ] == ["passed"] * 15
     (error,) = _errors(report)
     assert error.check == "project.layout"
     assert "not initialized" in error.message
@@ -177,9 +189,11 @@ def test_codex_without_model_mappings(initialized_repo: Path, home_dir: Path) ->
 
     report = run_doctor(initialized_repo, home_dir)
 
-    (error,) = _errors(report)
-    assert error.check == "routing.stages"
-    assert error.message.startswith("missing Codex model mappings for stages: explore")
+    routing, adapter = _errors(report)
+    assert routing.check == "routing.stages"
+    assert routing.message.startswith("missing Codex model mappings for stages: explore")
+    assert adapter.check == "assets.manifest"
+    assert "`codex` has no installed adapter" in adapter.message
     assert report.facts["configuration"]["stages"] is None
 
 
@@ -187,6 +201,7 @@ def test_executable_missing_skips_dependent_checks(initialized_repo: Path, home_
     _write_config(
         initialized_repo, "schema_version: 1\nopenspec:\n  executable: no-such-openspec\n"
     )
+    synchronize(initialized_repo)
 
     report = run_doctor(initialized_repo, home_dir)
 
@@ -325,6 +340,7 @@ def test_optional_sync_skill_is_reported_as_information(
 
 def test_custom_openspec_profile_does_not_matter(initialized_repo: Path, home_dir: Path) -> None:
     _write_config(initialized_repo, "schema_version: 1\nopenspec:\n  profile: custom\n")
+    synchronize(initialized_repo)
 
     assert _errors(run_doctor(initialized_repo, home_dir)) == []
 
@@ -339,7 +355,7 @@ def test_no_repository_root(tmp_path: Path, home_dir: Path) -> None:
     assert statuses["repository.root"] == "failed"
     assert [status for check, status in statuses.items() if check != "repository.root"] == [
         "skipped"
-    ] * 12
+    ] * 19
     (error,) = _errors(report)
     assert error.check == "repository.root"
     assert report.facts["root"] is None
@@ -413,6 +429,7 @@ def test_missing_git_executable_is_reported(
 
 def test_stop_on_failure_false_is_an_error(initialized_repo: Path, home_dir: Path) -> None:
     _write_config(initialized_repo, "schema_version: 1\nexecution:\n  stop_on_failure: false\n")
+    synchronize(initialized_repo)
 
     report = run_doctor(initialized_repo, home_dir)
 

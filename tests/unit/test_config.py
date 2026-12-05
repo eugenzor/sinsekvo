@@ -3,8 +3,16 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
-from sinsekvo.config import LEGACY_VERIFY_KEY, LoadedConfig, load_config
+from sinsekvo.config import (
+    LEGACY_VERIFY_KEY,
+    LoadedConfig,
+    default_config,
+    default_config_bytes,
+    load_config,
+    resolve_config,
+)
 from sinsekvo.errors import InvalidInputError
 
 
@@ -35,7 +43,6 @@ def test_partial_file_resolves_from_defaults(tmp_path: Path) -> None:
     assert (models.apply.model, models.apply.effort) == ("sonnet", "medium")
     assert (models.explore.model, models.explore.effort) == ("fable", "high")
     assert loaded.config.execution.max_attempts_per_stage == 2
-    assert loaded.explicit_stage_models == frozenset({"apply"})
     assert loaded.legacy_findings == ()
 
 
@@ -225,7 +232,6 @@ def test_legacy_verify_override_is_reported_and_not_applied(tmp_path: Path) -> N
     assert finding.key == LEGACY_VERIFY_KEY == "openspec.models.verify"
     assert "openspec.models.verify" in finding.message
     assert "verification.model" in finding.remediation
-    assert "verify" not in loaded.explicit_stage_models
 
 
 def test_legacy_verify_override_is_left_in_the_file(tmp_path: Path) -> None:
@@ -234,3 +240,94 @@ def test_legacy_verify_override_is_left_in_the_file(tmp_path: Path) -> None:
     load_config(path, root=tmp_path)
 
     assert path.read_bytes() == LEGACY.encode("utf-8")
+
+
+CODEX_MODELS = (
+    "codex:\n  models:\n"
+    "    explore: {model: gpt-6.2-sol, effort: high}\n"
+    "    propose: {model: gpt-6.2-sol, effort: high}\n"
+    "    apply: {model: gpt-6.1-terra, effort: medium}\n"
+    "    verify: {model: gpt-6.2-sol, effort: ultra}\n"
+    "    archive: {model: gpt-6.1-terra, effort: medium}\n"
+)
+
+
+def test_complete_codex_mapping_loads(tmp_path: Path) -> None:
+    loaded = _load(tmp_path, "schema_version: 1\n" + CODEX_MODELS)
+
+    assert loaded.config.codex is not None
+    models = loaded.config.codex.models
+    assert sorted(models) == ["apply", "archive", "explore", "propose", "verify"]
+    assert (models["apply"].model, models["apply"].effort) == ("gpt-6.1-terra", "medium")
+    assert models["verify"].effort == "ultra"
+
+
+def test_default_configuration_has_no_codex_mapping() -> None:
+    assert default_config().config.codex is None
+    assert b"codex" not in default_config_bytes()
+
+
+def test_codex_entry_without_effort_is_named(tmp_path: Path) -> None:
+    error = _error(tmp_path, "schema_version: 1\ncodex:\n  models:\n    apply: {model: gpt-x}\n")
+
+    assert error.code == "config.invalid"
+    assert "codex.models.apply.effort" in error.message
+
+
+def test_codex_unknown_stage_is_named(tmp_path: Path) -> None:
+    error = _error(
+        tmp_path, "schema_version: 1\ncodex:\n  models:\n    deploy: {model: x, effort: y}\n"
+    )
+
+    assert "codex.models.deploy" in error.message
+
+
+@pytest.mark.parametrize("value", ["''", "'has space'"])
+def test_codex_identifiers_must_be_tokens(tmp_path: Path, value: str) -> None:
+    error = _error(
+        tmp_path,
+        f"schema_version: 1\ncodex:\n  models:\n    apply: {{model: gpt-x, effort: {value}}}\n",
+    )
+
+    assert "codex.models.apply.effort" in error.message
+
+
+def test_codex_mapping_changes_the_digest(tmp_path: Path) -> None:
+    loaded = _load(tmp_path, "schema_version: 1\n" + CODEX_MODELS)
+
+    assert loaded.digest != default_config().digest
+
+
+def test_defaulted_lists_exactly_the_omitted_leaf_keys(tmp_path: Path) -> None:
+    loaded = _load(
+        tmp_path,
+        "schema_version: 1\n"
+        "openspec:\n  root: openspec\n  executable: openspec\n  profile: core\n"
+        "  schema: spec-driven\n  models:\n"
+        "    explore: {model: fable, effort: high}\n"
+        "    propose: {model: fable, effort: high}\n"
+        "    apply: {model: sonnet}\n"
+        "    archive: {model: opus, effort: medium}\n"
+        "agent: {provider: claude-code, delegation: native-subagent}\n"
+        "execution:\n  max_attempts_per_stage: 3\n  stop_on_failure: true\n"
+        "  allow_dirty_worktree: false\n"
+        "verification: {model: fable, effort: high, item_checks: [], final_checks: []}\n",
+    )
+
+    assert loaded.defaulted == (
+        "execution.archive_plan_automatically",
+        "openspec.models.apply.effort",
+    )
+
+
+def test_defaulted_of_a_complete_file_is_empty() -> None:
+    assert resolve_config(yaml.safe_load(default_config_bytes()), source="x").defaulted == ()
+
+
+def test_defaulted_of_the_bundled_defaults_alone() -> None:
+    defaulted = default_config().defaulted
+
+    assert "verification.item_checks" in defaulted
+    assert "openspec.models.apply.model" in defaulted
+    assert "schema_version" in defaulted
+    assert all(not key.startswith("codex") for key in defaulted)

@@ -16,12 +16,12 @@ from sinsekvo.errors import InvalidInputError
 from sinsekvo.resources import DEFAULT_CONFIG_TEMPLATE, read_resource_bytes
 
 SUPPORTED_SCHEMA_VERSION = 1
-OPENSPEC_STAGES = ("explore", "propose", "apply", "archive")
 VERIFY_STAGE = "verify"
 LEGACY_VERIFY_KEY = "openspec.models.verify"
 MODEL_MAX_LENGTH = 128
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+StageName = Literal["explore", "propose", "apply", "verify", "archive"]
 
 
 def _check_model(value: str) -> str:
@@ -108,6 +108,23 @@ class VerificationSettings(_Settings):
     final_checks: CheckCommands
 
 
+class CodexStageModel(_Settings):
+    """The Codex model and reasoning effort of one stage.
+
+    The effort is any token: Codex's levels depend on the model and the client,
+    so it is passed on unchanged.
+    """
+
+    model: ModelId
+    effort: ModelId
+
+
+class CodexSettings(_Settings):
+    """The explicit Codex mapping. It has no defaults: Claude models never reach Codex."""
+
+    models: dict[StageName, CodexStageModel]
+
+
 class SinsekvoConfig(_Settings):
     """The fully resolved ``sinsekvo/config.yaml``."""
 
@@ -116,6 +133,7 @@ class SinsekvoConfig(_Settings):
     agent: AgentSettings
     execution: ExecutionSettings
     verification: VerificationSettings
+    codex: CodexSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -134,8 +152,9 @@ class LoadedConfig:
     config: SinsekvoConfig
     digest: str
     source: str
-    explicit_stage_models: frozenset[str]
     legacy_findings: tuple[LegacyFinding, ...]
+    # Dotted keys of the bundled defaults that the file omits, sorted.
+    defaulted: tuple[str, ...]
 
 
 def default_config_bytes() -> bytes:
@@ -190,15 +209,33 @@ def _extract_legacy(data: dict[str, Any]) -> tuple[LegacyFinding, ...]:
     )
 
 
-def _explicit_stage_models(data: Mapping[str, Any]) -> frozenset[str]:
-    explicit = {
-        stage
-        for stage in OPENSPEC_STAGES
-        if _lookup(data, "openspec", "models", stage, "model") is not None
-    }
-    if _lookup(data, "verification", "model") is not None:
-        explicit.add(VERIFY_STAGE)
-    return frozenset(explicit)
+def _leaf_keys(data: Mapping[str, Any], prefix: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
+    leaves: list[tuple[str, ...]] = []
+    for key, value in data.items():
+        path = (*prefix, str(key))
+        if isinstance(value, Mapping) and value:
+            leaves.extend(_leaf_keys(value, path))
+        else:
+            leaves.append(path)
+    return leaves
+
+
+def _contains(data: Mapping[str, Any], keys: tuple[str, ...]) -> bool:
+    current: Any = data
+    for key in keys:
+        if not isinstance(current, Mapping) or key not in current:
+            return False
+        current = current[key]
+    return True
+
+
+def _defaulted(user_data: Mapping[str, Any]) -> tuple[str, ...]:
+    """The leaf settings of the bundled defaults that ``user_data`` does not set."""
+    return tuple(
+        sorted(
+            ".".join(keys) for keys in _leaf_keys(_default_data()) if not _contains(user_data, keys)
+        )
+    )
 
 
 def _format_validation_error(error: ValidationError) -> str:
@@ -237,7 +274,6 @@ def resolve_config(user_data: Mapping[str, Any], *, source: str) -> LoadedConfig
             ),
         )
     legacy = _extract_legacy(data)
-    explicit = _explicit_stage_models(data)
     merged = _deep_merge(_default_data(), data)
     try:
         config = SinsekvoConfig.model_validate(merged)
@@ -250,8 +286,8 @@ def resolve_config(user_data: Mapping[str, Any], *, source: str) -> LoadedConfig
         config=config,
         digest=config_digest(config),
         source=source,
-        explicit_stage_models=explicit,
         legacy_findings=legacy,
+        defaulted=_defaulted(data),
     )
 
 

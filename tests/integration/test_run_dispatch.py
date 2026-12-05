@@ -289,6 +289,7 @@ def test_checks_as_argument_arrays(initialized_repo: Path, fake_openspec: FakeOp
     agent = prepare(initialized_repo, fake_openspec)
     configure(
         initialized_repo,
+        sync=False,
         verification={"item_checks": [["uv", "run", "pytest"]], "final_checks": [["make", "all"]]},
     )
 

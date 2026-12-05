@@ -19,6 +19,8 @@ from sinsekvo.agents.router import resolve_routes
 from sinsekvo.config import LoadedConfig
 from sinsekvo.core.hashing import sha256_digest
 from sinsekvo.core.paths import ProjectLayout
+from sinsekvo.errors import SinsekvoError
+from sinsekvo.installer.manifest import load_manifest
 from sinsekvo.persistence.state import Provenance, Route, RunRecord, StageName
 
 UNKNOWN = "unknown"
@@ -50,7 +52,7 @@ def mismatches(provenance: Provenance, model: str, effort: str) -> list[str]:
     return found
 
 
-_SNAPSHOT_HEADER = b"sinsekvo provenance v1\n"
+_SNAPSHOT_HEADER = b"sinsekvo provenance v2\n"
 _STAGE_ORDER = ("explore", "propose", "apply", "verify", "archive")
 
 
@@ -61,6 +63,7 @@ class ProvenanceSnapshot:
     config_digest: str
     routing: Mapping[str, Route]
     assets_digest: str | None
+    skill_versions: Mapping[str, str]
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -69,10 +72,11 @@ class ProvenanceSnapshot:
                 stage: route.model_dump(mode="json") for stage, route in self.routing.items()
             },
             "assetsDigest": self.assets_digest,
+            "skillVersions": dict(self.skill_versions),
         }
 
     def digest(self) -> str:
-        """SHA-256 over a versioned header and the canonical JSON of the three members."""
+        """SHA-256 over a versioned header and the canonical JSON of the four members."""
         canonical = json.dumps(self.to_json(), sort_keys=True, separators=(",", ":"))
         return sha256_digest(_SNAPSHOT_HEADER + canonical.encode("utf-8"))
 
@@ -80,7 +84,7 @@ class ProvenanceSnapshot:
 def snapshot_of(run: RunRecord) -> ProvenanceSnapshot:
     """The snapshot a recorded run started under."""
     routing: dict[str, Route] = {str(stage): route for stage, route in run.routing.items()}
-    return ProvenanceSnapshot(run.config_digest, routing, run.assets_digest)
+    return ProvenanceSnapshot(run.config_digest, routing, run.assets_digest, run.skill_versions)
 
 
 def assets_digest(layout: ProjectLayout) -> str | None:
@@ -111,6 +115,11 @@ def snapshot_differences(previous: ProvenanceSnapshot, current: ProvenanceSnapsh
         found.append(f"configuration: {previous.config_digest} -> {current.config_digest}")
     if previous.assets_digest != current.assets_digest:
         found.append(f"managed assets: {previous.assets_digest} -> {current.assets_digest}")
+    for skill in sorted({*previous.skill_versions, *current.skill_versions}):
+        before = previous.skill_versions.get(skill, "none")
+        after = current.skill_versions.get(skill, "none")
+        if before != after:
+            found.append(f"skill {skill}: {before} -> {after}")
     return found
 
 
@@ -122,7 +131,31 @@ def current_routing(loaded: LoadedConfig) -> dict[StageName, Route]:
     }
 
 
+def skill_versions(layout: ProjectLayout, adapter: str) -> dict[str, str]:
+    """The version of every managed skill of ``adapter`` that the manifest records.
+
+    A skill's files share one version. Without a valid manifest the mapping
+    is empty; preflight has refused such an installation before a run starts.
+    """
+    try:
+        stored = load_manifest(layout)
+    except SinsekvoError:
+        return {}
+    if stored is None:
+        return {}
+    return {
+        entry.name: entry.version
+        for entry in stored.manifest.assets
+        if entry.kind == "skill" and entry.adapter == adapter
+    }
+
+
 def current_snapshot(layout: ProjectLayout, loaded: LoadedConfig) -> ProvenanceSnapshot:
     """The snapshot a run would start under now."""
     routing: dict[str, Route] = dict(current_routing(loaded).items())
-    return ProvenanceSnapshot(loaded.digest, routing, assets_digest(layout))
+    return ProvenanceSnapshot(
+        loaded.digest,
+        routing,
+        assets_digest(layout),
+        skill_versions(layout, loaded.config.agent.provider),
+    )

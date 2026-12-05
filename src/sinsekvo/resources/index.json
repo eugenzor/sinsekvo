@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "skills": [],
+  "agents": [
+    {
+      "name": "sinsekvo-openspec-explore",
+      "stage": "explore",
+      "version": "1",
+      "template": "templates/agents/sinsekvo-openspec-explore.md"
+    },
+    {
+      "name": "sinsekvo-openspec-propose",
+      "stage": "propose",
+      "version": "1",
+      "template": "templates/agents/sinsekvo-openspec-propose.md"
+    },
+    {
+      "name": "sinsekvo-openspec-apply",
+      "stage": "apply",
+      "version": "1",
+      "template": "templates/agents/sinsekvo-openspec-apply.md"
+    },
+    {
+      "name": "sinsekvo-verify",
+      "stage": "verify",
+      "version": "1",
+      "template": "templates/agents/sinsekvo-verify.md"
+    },
+    {
+      "name": "sinsekvo-openspec-archive",
+      "stage": "archive",
+      "version": "1",
+      "template": "templates/agents/sinsekvo-openspec-archive.md"
+    }
+  ],
+  "commands": []
+}

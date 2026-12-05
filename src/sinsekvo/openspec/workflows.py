@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-import yaml
+from sinsekvo.core.frontmatter import split_front_matter
 
 Scope = Literal["project", "user"]
 
@@ -73,18 +73,9 @@ def _declared_name(skill_file: Path) -> str | None:
         text = skill_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    try:
-        end = next(index for index, line in enumerate(lines[1:], 1) if line.strip() == "---")
-    except StopIteration:
-        return None
-    try:
-        front_matter = yaml.safe_load("\n".join(lines[1:end]))
-    except yaml.YAMLError:
-        return None
-    name = front_matter.get("name") if isinstance(front_matter, dict) else None
+    front_matter = split_front_matter(text)
+    data = None if front_matter is None else front_matter.data
+    name = data.get("name") if isinstance(data, dict) else None
     return name if isinstance(name, str) else None
 
 

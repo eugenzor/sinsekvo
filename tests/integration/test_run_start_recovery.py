@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 
 from tests.fixtures.agent import SimulatedAgent, prepare
+from tests.fixtures.bundles import RELEASE_V1, upgrade_to_v2, use_bundle, write_release
 from tests.fixtures.cli import run_cli
-from tests.fixtures.config_edit import set_config
+from tests.fixtures.config_edit import set_config, synchronize
 from tests.fixtures.crash import CHECKBOX_WRITE, KILLED
 from tests.fixtures.engine import events_of, lock_path, state_of
 from tests.fixtures.fake import FakeOpenSpec
@@ -430,18 +431,85 @@ def test_open_attempt_under_old_routing(
     )
 
 
-def test_asset_manifest_digest(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+def _manifest_digest(repo: Path) -> str:
+    manifest = repo / "sinsekvo" / ".installation.json"
+    return "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+
+def test_asset_manifest_digest(
+    initialized_repo: Path,
+    fake_openspec: FakeOpenSpec,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     agent = prepare(initialized_repo, fake_openspec)
-    assert state_of(initialized_repo)["run"]["assetsDigest"] is None
+    installed = _manifest_digest(initialized_repo)
+    assert state_of(initialized_repo)["run"]["assetsDigest"] == installed
     assert agent.pause().returncode == 0
-    manifest = initialized_repo / "sinsekvo" / ".installation.json"
-    manifest.write_text('{"assets": []}\n')
+    upgrade_to_v2(tmp_path, monkeypatch)
+    synchronize(initialized_repo)
 
     document = _acknowledged_start(agent)
 
-    digest = "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()
-    assert state_of(initialized_repo)["run"]["assetsDigest"] == digest
+    assert _manifest_digest(initialized_repo) != installed
+    assert state_of(initialized_repo)["run"]["assetsDigest"] == _manifest_digest(initialized_repo)
+    assert state_of(initialized_repo)["runs"][0]["assetsDigest"] == installed
     assert document["acknowledgedProvenance"] is not None
+
+
+def test_skill_versions_recorded(
+    initialized_repo: Path,
+    fake_openspec: FakeOpenSpec,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upgrade_to_v2(tmp_path, monkeypatch)
+    synchronize(initialized_repo)
+
+    agent = prepare(initialized_repo, fake_openspec, start=False)
+    started = agent.start()
+
+    assert started.returncode == 0, started.stderr
+    expected = {"sinsekvo-apply": "2", "sinsekvo-status": "1", "sinsekvo-verify": "1"}
+    assert state_of(initialized_repo)["run"]["skillVersions"] == expected
+    assert started.json()["skillVersions"] == expected
+    started_event = next(e for e in events_of(initialized_repo) if e["type"] == "run.started")
+    assert started_event["data"]["skillVersions"] == expected
+
+
+def test_bundle_without_skills(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    prepare(initialized_repo, fake_openspec)
+
+    assert state_of(initialized_repo)["run"]["skillVersions"] == {}
+
+
+def test_skill_version_changed_between_runs(
+    initialized_repo: Path,
+    fake_openspec: FakeOpenSpec,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_bundle(monkeypatch, write_release(tmp_path / "v1", RELEASE_V1))
+    synchronize(initialized_repo)
+    agent = prepare(initialized_repo, fake_openspec)
+    assert state_of(initialized_repo)["run"]["skillVersions"]["sinsekvo-apply"] == "1"
+    assert agent.pause().returncode == 0
+    earlier = state_of(initialized_repo)["runs"][0]
+    upgrade_to_v2(tmp_path, monkeypatch)
+    synchronize(initialized_repo)
+
+    refused = agent.start()
+
+    assert (refused.returncode, refused.json()["error"]["code"]) == (3, "provenance.changed")
+    message = refused.json()["error"]["message"]
+    assert "skill sinsekvo-apply: 1 -> 2" in message
+    assert "skill sinsekvo-resume: 1 -> none" in message
+    assert "skill sinsekvo-status: none -> 1" in message
+    _acknowledged_start(agent)
+    state = state_of(initialized_repo)
+    assert state["run"]["skillVersions"]["sinsekvo-apply"] == "2"
+    assert state["runs"][0] == earlier
+    assert state["runs"][0]["skillVersions"]["sinsekvo-apply"] == "1"
 
 
 def test_interrupted_attempt_uses_no_budget(

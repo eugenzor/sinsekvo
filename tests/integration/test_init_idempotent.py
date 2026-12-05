@@ -34,6 +34,7 @@ def test_fresh_repository_gets_directories_and_exact_default_configuration(
     sinsekvo = initialized_repo / "sinsekvo"
 
     assert sorted(entry.name for entry in sinsekvo.iterdir()) == [
+        ".installation.json",
         ".runtime",
         "archive",
         "config.yaml",
@@ -52,3 +53,4 @@ def test_initialized_fixture_is_healthy(initialized_repo: Path) -> None:
 
     assert result.returncode == 0
     assert result.json()["ok"] is True
+    assert run_cli("update", "--check", cwd=initialized_repo).returncode == 0

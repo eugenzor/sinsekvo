@@ -11,8 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from sinsekvo.agents.overrides import HostEnvironment
 from sinsekvo.config import LoadedConfig
 from sinsekvo.errors import SinsekvoError
+from sinsekvo.installer.bundle import Bundle
+from sinsekvo.installer.sync import SyncPlan
 from sinsekvo.openspec.adapter import OpenSpecAdapter
 
 Severity = Literal["error", "warning", "info"]
@@ -57,6 +60,9 @@ class DoctorContext:
     root: Path | None = None
     loaded: LoadedConfig | None = None
     adapter: OpenSpecAdapter | None = None
+    bundle: Bundle | None = None
+    host: HostEnvironment | None = None
+    sync: SyncPlan | None = None
     facts: dict[str, Any] = field(default_factory=dict)
 
 

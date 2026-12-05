@@ -34,6 +34,7 @@ from typing import Any, Literal
 import yaml
 
 from tests.fixtures.cli import CliResult, invoke_cli, run_cli
+from tests.fixtures.config_edit import synchronize
 from tests.fixtures.crash import When, run_crashing
 from tests.fixtures.evidence import check_run, evidence_document, write_evidence
 from tests.fixtures.fake import FakeOpenSpec
@@ -56,13 +57,18 @@ Behavior = Literal[
 INTERRUPTIONS = frozenset({"interrupt-before", "interrupt-after"})
 
 
-def configure(repo: Path, **sections: Mapping[str, Any]) -> None:
-    """Merge ``sections`` into ``sinsekvo/config.yaml``."""
+def configure(repo: Path, *, sync: bool = True, **sections: Mapping[str, Any]) -> None:
+    """Merge ``sections`` into ``sinsekvo/config.yaml``, then synchronize the installation.
+
+    A test that edits the configuration while a run holds the lock passes ``sync=False``.
+    """
     path = repo / "sinsekvo" / "config.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     for name, values in sections.items():
         data.setdefault(name, {}).update(values)
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    if sync:
+        synchronize(repo)
 
 
 def configure_checks(repo: Path) -> None:

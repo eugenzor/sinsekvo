@@ -29,6 +29,7 @@ def _run(run_id: str, *, ended: bool) -> RunRecord:
         config_digest=DIGEST,
         routing={"apply": ROUTE},
         assets_digest="sha256:" + "b" * 64,
+        skill_versions={},
         acknowledged_provenance="sha256:" + "c" * 64,
     )
 

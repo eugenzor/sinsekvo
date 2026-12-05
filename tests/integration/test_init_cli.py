@@ -4,10 +4,20 @@ from pathlib import Path
 
 import pytest
 
+from sinsekvo.agents.adapters.claude_code import ClaudeCodeAdapter
 from sinsekvo.cli import app
 from tests.fixtures.cli import run_cli
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.repos import install_required_skills, snapshot_tree
+
+WORKERS = (
+    "sinsekvo-openspec-explore",
+    "sinsekvo-openspec-propose",
+    "sinsekvo-openspec-apply",
+    "sinsekvo-verify",
+    "sinsekvo-openspec-archive",
+)
+RESTART_MESSAGE = ClaudeCodeAdapter().restart_advice({"agent"}).message
 
 
 @pytest.fixture
@@ -31,6 +41,14 @@ def test_text_summary(ready_repo: Path) -> None:
         "  .gitignore created (sinsekvo/.runtime/)",
         "Configuration: sinsekvo/config.yaml",
         "OpenSpec 2.2.0 (tested)",
+        "Adapters: claude-code",
+        "Managed assets (sinsekvo/.installation.json):",
+        *(
+            f"  install   claude-code agent {worker} 1: .claude/agents/{worker}.md"
+            for worker in WORKERS
+        ),
+        "Session restart:",
+        f"  claude-code: if-not-detected - {RESTART_MESSAGE}",
         "Next steps:",
         "  sinsekvo doctor",
     ]
@@ -66,6 +84,23 @@ def test_structured_summary(ready_repo: Path) -> None:
         "existing": [],
         "gitignore": "created",
         "openspec": {"version": "2.2.0", "compatibility": "tested"},
+        "adapters": ["claude-code"],
+        "manifestPath": "sinsekvo/.installation.json",
+        "assets": [
+            {
+                "action": "install",
+                "adapter": "claude-code",
+                "kind": "agent",
+                "name": worker,
+                "version": "1",
+                "path": f".claude/agents/{worker}.md",
+                "state": "missing",
+            }
+            for worker in WORKERS
+        ],
+        "sessionRestart": [
+            {"adapter": "claude-code", "restart": "if-not-detected", "message": RESTART_MESSAGE}
+        ],
         "warnings": [],
         "nextSteps": ["sinsekvo doctor"],
     }
@@ -152,7 +187,7 @@ def test_openspec_is_only_read(
 
 
 def test_undelivered_command_is_unknown(ready_repo: Path) -> None:
-    result = run_cli("update", cwd=ready_repo)
+    result = run_cli("resume", cwd=ready_repo)
 
     assert result.returncode == 2
     assert "No such command" in result.stderr
@@ -165,8 +200,9 @@ def test_help_lists_exactly_the_delivered_commands(ready_repo: Path) -> None:
     registered = {
         command.callback.__name__ for command in app.registered_commands if command.callback
     }
-    assert registered == {"init", "doctor", "archive", "status", "list_command"}
+    assert registered == {"init", "update", "doctor", "archive", "status", "list_command"}
     assert console.returncode == module.returncode == 0
     assert console.stdout == module.stdout
     assert "init" in module.stdout
     assert "doctor" in module.stdout
+    assert "update" in module.stdout

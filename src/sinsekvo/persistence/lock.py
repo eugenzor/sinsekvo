@@ -80,7 +80,7 @@ class LockRecord(RuntimeRecord):
     schema_version: Literal[1]
     lock_id: str
     kind: LockKind
-    plan_id: str
+    plan_id: str | None
     command: str
     run_id: str | None
     token_digest: Sha256Value | None
@@ -141,16 +141,21 @@ def read_lock(layout: ProjectLayout) -> LockState:
         return LockState(present=True, record=None)
 
 
+def lock_subject(record: LockRecord) -> str:
+    """What the lock was taken for: a run or command of a plan, or a command alone."""
+    if record.kind == "run":
+        return f"run {record.run_id} of plan `{record.plan_id}`"
+    if record.plan_id is None:
+        return f"`sinsekvo {record.command}`"
+    return f"`sinsekvo {record.command}` for plan `{record.plan_id}`"
+
+
 def describe_holder(state: LockState) -> str:
     """Who holds the lock, for messages."""
     record = state.record
     if record is None:
         return "an unknown owner (the lock file cannot be read)"
-    holder = (
-        f"run {record.run_id} of plan `{record.plan_id}`"
-        if record.kind == "run"
-        else f"`sinsekvo {record.command}` for plan `{record.plan_id}`"
-    )
+    holder = lock_subject(record)
     process = "" if record.owner.pid is None else f", process {record.owner.pid}"
     return (
         f"{holder} (lock {record.lock_id}) on {record.owner.host} as {record.owner.user}"
@@ -193,7 +198,7 @@ def classify_owner(layout: ProjectLayout, state: LockState) -> Ownership:
         return Ownership("ambiguous", "the lock file cannot be read")
     if record.owner.host != socket.gethostname():
         return Ownership("ambiguous", f"the lock was taken on another host, {record.owner.host}")
-    if record.kind == "command":
+    if record.kind == "command" or record.plan_id is None:
         return _by_process(record.owner.pid, "owner process")
     readable, plan_state = _plan_state(layout, record.plan_id)
     if not readable:
@@ -245,7 +250,7 @@ def conflict_error(
     path = layout.relative(repository_lock_path(layout))
     holder = describe_holder(state)
     record = state.record
-    plan = "<plan-id>" if record is None else record.plan_id
+    plan = "<plan-id>" if record is None or record.plan_id is None else record.plan_id
     if ownership.verdict == "live":
         return LockConflictError(
             f"the repository lock is held by {holder}; {ownership.reason}",
@@ -332,17 +337,20 @@ def _new_record(
     layout: ProjectLayout,
     *,
     kind: LockKind,
-    plan_id: str,
+    plan_id: str | None,
     command: str,
     at: datetime,
     run_id: str | None,
     token: str | None,
     owner_pid: int | None,
 ) -> LockRecord:
-    validate_plan_id(plan_id)
+    if plan_id is not None:
+        validate_plan_id(plan_id)
     require_runtime_directory(layout)
     if (kind == "run") != (run_id is not None and token is not None):
         raise ValueError("a run lock needs a run ID and token, and only a run lock has them")
+    if kind == "run" and plan_id is None:
+        raise ValueError("a run lock belongs to a plan")
     if kind == "command" and owner_pid is not None:
         raise ValueError("a command lock is owned by the command's own process")
     stamp = format_timestamp(at)
@@ -375,7 +383,7 @@ def acquire(
     layout: ProjectLayout,
     *,
     kind: LockKind,
-    plan_id: str,
+    plan_id: str | None,
     command: str,
     at: datetime,
     run_id: str | None = None,
@@ -455,7 +463,7 @@ def acquire_or_take_over(
     layout: ProjectLayout,
     *,
     kind: LockKind,
-    plan_id: str,
+    plan_id: str | None,
     command: str,
     at: datetime,
     run_id: str | None = None,
@@ -517,7 +525,7 @@ def release(layout: ProjectLayout, record: LockRecord) -> bool:
 
 @contextlib.contextmanager
 def command_lock(
-    layout: ProjectLayout, *, plan_id: str, command: str, at: datetime
+    layout: ProjectLayout, *, plan_id: str | None, command: str, at: datetime
 ) -> Iterator[LockRecord]:
     """Hold a ``command`` lock for the duration of the block, whatever its outcome."""
     record = acquire(layout, kind="command", plan_id=plan_id, command=command, at=at)

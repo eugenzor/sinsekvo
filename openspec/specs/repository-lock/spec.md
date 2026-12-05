@@ -60,7 +60,7 @@ The lock file SHALL be a JSON object with `schemaVersion`, a unique `lockId`, `k
 - **THEN** the command is accepted
 
 ### Requirement: Common lock protocol for every mutating command
-`plan approve`, `plan record`, `run start`, `run transition`, `run heartbeat`, `run pause`, `run release`, `run recover` and `archive` SHALL use the same lock protocol. A command that is not part of a run acquires a `command` lock and removes it before it exits, whatever its outcome. No command removes a lock it does not hold, except through the takeover of an inactive or explicitly confirmed lock.
+`init`, `update`, `plan approve`, `plan record`, `run start`, `run transition`, `run heartbeat`, `run pause`, `run release`, `run recover` and `archive` SHALL use the same lock protocol. A command that is not part of a run acquires a `command` lock and removes it before it exits, whatever its outcome. No command removes a lock it does not hold, except through the takeover of an inactive or explicitly confirmed lock. `update --check` changes nothing and takes no lock.
 
 #### Scenario: Approval during a run
 - **WHEN** a run holds the lock and `plan approve` is invoked for any plan
@@ -78,6 +78,14 @@ The lock file SHALL be a JSON object with `schemaVersion`, a unique `lockId`, `k
 - **WHEN** a live run holds the lock and `run recover` without that run's credentials or `archive` is invoked
 - **THEN** each exits with code 5 and writes nothing
 
+#### Scenario: Update and init during a run
+- **WHEN** a live run holds the lock and `update`, or `init` with a newer bundle, is invoked
+- **THEN** each exits with code 5 and no managed file, manifest or runtime file is changed
+
+#### Scenario: Update lock is released
+- **WHEN** `update` succeeds, reports a conflict or fails after acquiring the lock
+- **THEN** no lock file exists afterwards
+
 ### Requirement: No takeover by elapsed time
 Sinsekvo MUST NOT remove, replace or ignore an existing lock because of its age or the age of its heartbeat.
 
@@ -93,11 +101,15 @@ Read, check and write of a plan's state SHALL be serialized between concurrent S
 - **THEN** exactly one succeeds and the other exits with code 5 and the code `state.stale_revision`
 
 ### Requirement: Initialized runtime directory
-A command that needs the lock SHALL require `sinsekvo/.runtime/` to exist and MUST NOT create it. Without it the command exits with code 4 and the code `project.not_initialized`, advising `sinsekvo init`, and writes nothing.
+A command that needs the lock SHALL require `sinsekvo/.runtime/` to exist and MUST NOT create it, except `init`, which creates the directory before it acquires the lock. Without it every other command exits with code 4 and the code `project.not_initialized`, advising `sinsekvo init`, and writes nothing.
 
 #### Scenario: Repository without Sinsekvo initialization
 - **WHEN** `plan approve` or `plan record` is invoked in a repository without `sinsekvo/.runtime/`
 - **THEN** it exits with code 4 and no file or directory is created
+
+#### Scenario: First initialization
+- **WHEN** `sinsekvo init` is run in a repository without `sinsekvo/.runtime/`
+- **THEN** it creates the directory, holds the lock while it installs the assets, and no lock file exists afterwards
 
 ### Requirement: Ownership classification
 Sinsekvo SHALL classify the owner of an existing lock as `live`, `inactive` or `ambiguous` from recorded facts only. A lock on another host, an unreadable lock and a lock without a usable process reference are `ambiguous`. A process that no longer exists on this host makes its lock `inactive`; one that exists makes it `live`. Elapsed time is never an input.
@@ -186,3 +198,14 @@ A takeover SHALL re-read the lock and repeat the ownership classification inside
 #### Scenario: Lock changed before the takeover
 - **WHEN** the lock is replaced by another acquisition between the classification and the takeover
 - **THEN** the takeover is refused with exit code 5 and the new lock is untouched
+
+### Requirement: Lock of a command that concerns no single plan
+A `command` lock acquired by `init` or `update` SHALL record `planId` as null, the command's name and the command's own process. Conflict messages for such a lock name the command instead of a plan.
+
+#### Scenario: Update lock content
+- **WHEN** `update` acquires the lock
+- **THEN** the lock records kind `command`, the command `update`, `planId` null, and the process ID of that command as `owner.pid` and `createdByPid`
+
+#### Scenario: Conflict with an update
+- **WHEN** `plan approve` is invoked while a live `update` holds the lock
+- **THEN** it exits with code 5 and the message names `sinsekvo update` as the holder

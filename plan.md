@@ -232,7 +232,7 @@ Operating rules (they apply to every stage of this item):
 
 ### 005 — Installer, agent adapters, subagent routing and complete doctor
 
-- [ ] Complete
+- [x] Complete
 - Change ID: sv-sinsekvo-mvp-005-installer-and-adapters
 - Depends on: 001, 004
 

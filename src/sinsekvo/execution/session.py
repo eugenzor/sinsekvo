@@ -104,6 +104,7 @@ class StartResult:
     provenance_digest: str | None = None
     acknowledged_provenance: str | None = None
     routing: dict[str, Any] | None = None
+    skill_versions: dict[str, str] | None = None
     baseline: dict[str, Any] | None = None
     completed_at: str | None = None
     archive_path: str | None = None
@@ -123,6 +124,7 @@ class StartResult:
             "provenanceDigest": self.provenance_digest,
             "acknowledgedProvenance": self.acknowledged_provenance,
             "routing": self.routing,
+            "skillVersions": self.skill_versions,
             "baseline": self.baseline,
             "resumed": self.resumed,
             "resumedTargets": self.resumed_targets,
@@ -458,6 +460,7 @@ def _start_locked(
         config_digest=workspace.loaded.digest,
         routing=routing,
         assets_digest=snapshot.assets_digest,
+        skill_versions=dict(snapshot.skill_versions),
         acknowledged_provenance=acknowledged,
     )
     routing_json: dict[str, Any] = {
@@ -475,6 +478,7 @@ def _start_locked(
                 "routing": routing_json,
                 "configDigest": record.config_digest,
                 "assetsDigest": record.assets_digest,
+                "skillVersions": dict(record.skill_versions),
                 "provenanceDigest": snapshot.digest(),
                 "acknowledgedProvenance": acknowledged,
                 "baseline": baseline_json,
@@ -505,6 +509,7 @@ def _start_locked(
         provenance_digest=snapshot.digest(),
         acknowledged_provenance=acknowledged,
         routing=routing_json,
+        skill_versions=dict(record.skill_versions),
         baseline=None if current is None else current.model_dump(mode="json", by_alias=True),
         resumed_targets=resumed_targets,
         repairs=[repair.to_json() for repair in outcome.repairs],

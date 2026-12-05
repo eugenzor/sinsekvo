@@ -19,6 +19,7 @@ class IdentifierKind(Enum):
     PLAN = ("plan", 64)
     ITEM = ("item", 32)
     CHANGE = ("change", 128)
+    ASSET = ("asset", 64)
 
     @property
     def label(self) -> str:

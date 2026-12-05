@@ -392,7 +392,7 @@ def test_resolved_model_identifier_matches(agent: SimulatedAgent) -> None:
 
 
 def test_configuration_edited_mid_run(agent: SimulatedAgent) -> None:
-    configure(agent.repo, execution={"max_attempts_per_stage": 3})
+    configure(agent.repo, sync=False, execution={"max_attempts_per_stage": 3})
     before = runtime_snapshot(agent.repo)
 
     result = agent.transition("001", "explore", "started", revision=_revision(agent))
@@ -592,7 +592,7 @@ def test_exit_codes_through_the_command_line(
     agent = prepare(initialized_repo, fake_openspec, in_process=False)
     stage = "apply" if situation == "skip" else "explore"
     if situation == "config":
-        configure(initialized_repo, execution={"max_attempts_per_stage": 5})
+        configure(initialized_repo, sync=False, execution={"max_attempts_per_stage": 5})
     if situation == "edit":
         plan = initialized_repo / "sinsekvo" / "plans" / "demo" / "plan.md"
         plan.write_bytes(plan.read_bytes().replace(b"Implement step 1.", b"Implement step one."))
