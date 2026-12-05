@@ -158,6 +158,9 @@ def next_disposition(workspace: Workspace, plan_id: str, run_id: str) -> dict[st
     """``run next``: read-only; the run must hold the lock and the approval must match."""
     paths = workspace.runtime(plan_id)
     require_run_lock(workspace.layout, plan_id=plan_id, run_id=run_id)
+    recorded = load_state(paths)
+    if recorded is not None and recorded.status == "archived":
+        return _archived_disposition(recorded, run_id)
     state, valid = load_approved(workspace, paths)
     if state.run is None or state.run.run_id != run_id:
         raise LockConflictError(
@@ -181,7 +184,36 @@ def next_disposition(workspace: Workspace, plan_id: str, run_id: str) -> dict[st
         "code": disposition.code,
         "message": disposition.message,
         "completedAt": disposition.completed_at,
+        "archivePath": None,
         "drift": disposition.drift,
+        "stateRevision": state.state_revision,
+    }
+
+
+def _archived_disposition(state: PlanState, run_id: str) -> dict[str, Any]:
+    """An archived plan is completed; its directory has moved, so the plan is not read."""
+    if state.run is None or state.run.run_id != run_id:
+        raise LockConflictError(
+            f"the state of plan `{state.plan_id}` does not record run {run_id} as active",
+            code=LOCK_NOT_OWNER,
+        )
+    return {
+        "planId": state.plan_id,
+        "disposition": "completed",
+        "target": None,
+        "itemId": None,
+        "changeId": None,
+        "stage": None,
+        "attempt": None,
+        "attemptOpen": False,
+        "worker": None,
+        "model": None,
+        "effort": None,
+        "code": None,
+        "message": None,
+        "completedAt": state.completed_at,
+        "archivePath": None if state.archive is None else state.archive.path,
+        "drift": [],
         "stateRevision": state.state_revision,
     }
 

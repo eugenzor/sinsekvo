@@ -2,15 +2,18 @@
 
 An intent states what is about to happen and what the repository looked like
 before, so that reconciliation can tell whether the operation took place. A
-record is created exclusively and is never overwritten.
+record is created exclusively and is never overwritten. A command that died
+between its intent and its state change leaves a record that the repeated
+command adopts when it describes exactly the same operation.
 """
 
 import json
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Final, Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from sinsekvo.core.atomic import create_exclusive_bytes
 from sinsekvo.core.clock import format_timestamp
@@ -28,6 +31,7 @@ Operation = Literal[
     "archive-change",
     "complete-item",
     "record-completion",
+    "archive-plan",
 ]
 
 
@@ -92,6 +96,8 @@ def write_intent(
     try:
         create_exclusive_bytes(path, data.encode("utf-8"))
     except FileExistsError as error:
+        if _adoptable(path, record):
+            return paths.relative(path)
         raise BlockedError(
             f"intent record {paths.relative(path)} already exists; an earlier operation was "
             "interrupted and must be reconciled first",
@@ -99,6 +105,24 @@ def write_intent(
             remediation="inspect the intent record and the repository before continuing",
         ) from error
     return paths.relative(path)
+
+
+# What identifies the operation; the run and the time differ when a later run repeats it.
+_COMPARED = ("operation", "plan_id", "plan_digest", "item_id", "change_id", "stage", "attempt")
+
+
+def _adoptable(path: Path, record: IntentRecord) -> bool:
+    """Whether the existing record describes exactly the operation of ``record``."""
+    try:
+        existing = IntentRecord.model_validate_json(path.read_bytes())
+    except (OSError, ValidationError):
+        return False
+    same = all(getattr(existing, name) == getattr(record, name) for name in _COMPARED)
+    return same and _canonical(existing.pre_operation) == _canonical(record.pre_operation)
+
+
+def _canonical(document: dict[str, Any]) -> str:
+    return json.dumps(document, sort_keys=True, separators=(",", ":"))
 
 
 def read_intent(paths: RuntimePaths, relative: str) -> IntentRecord:

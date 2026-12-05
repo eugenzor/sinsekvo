@@ -64,6 +64,7 @@ def test_next_stage_of_a_fresh_run(initialized_repo: Path, fake_openspec: FakeOp
         "code": None,
         "message": None,
         "completedAt": None,
+        "archivePath": None,
         "drift": [],
         "stateRevision": 2,
     }

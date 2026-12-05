@@ -5,9 +5,21 @@ and never counts as a mismatch. A reported model matches the requested
 alias when it is the alias itself or a resolved identifier
 ``claude-<alias>-<suffix>``, because Claude Code resolves aliases to dated
 identifiers.
+
+A provenance snapshot is what a run starts under; a later run that finds a
+different snapshot needs an explicit acknowledgement of its digest.
 """
 
-from sinsekvo.persistence.state import Provenance
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from sinsekvo.agents.router import resolve_routes
+from sinsekvo.config import LoadedConfig
+from sinsekvo.core.hashing import sha256_digest
+from sinsekvo.core.paths import ProjectLayout
+from sinsekvo.persistence.state import Provenance, Route, RunRecord, StageName
 
 UNKNOWN = "unknown"
 PROVENANCE_MISMATCH = "provenance.mismatch"
@@ -36,3 +48,81 @@ def mismatches(provenance: Provenance, model: str, effort: str) -> list[str]:
     if not effort_matches(provenance.requested_effort, effort):
         found.append(f"effort {effort!r} was reported, {provenance.requested_effort!r} requested")
     return found
+
+
+_SNAPSHOT_HEADER = b"sinsekvo provenance v1\n"
+_STAGE_ORDER = ("explore", "propose", "apply", "verify", "archive")
+
+
+@dataclass(frozen=True)
+class ProvenanceSnapshot:
+    """What a run starts under: the configuration, the routing and the managed assets."""
+
+    config_digest: str
+    routing: Mapping[str, Route]
+    assets_digest: str | None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "configDigest": self.config_digest,
+            "routing": {
+                stage: route.model_dump(mode="json") for stage, route in self.routing.items()
+            },
+            "assetsDigest": self.assets_digest,
+        }
+
+    def digest(self) -> str:
+        """SHA-256 over a versioned header and the canonical JSON of the three members."""
+        canonical = json.dumps(self.to_json(), sort_keys=True, separators=(",", ":"))
+        return sha256_digest(_SNAPSHOT_HEADER + canonical.encode("utf-8"))
+
+
+def snapshot_of(run: RunRecord) -> ProvenanceSnapshot:
+    """The snapshot a recorded run started under."""
+    routing: dict[str, Route] = {str(stage): route for stage, route in run.routing.items()}
+    return ProvenanceSnapshot(run.config_digest, routing, run.assets_digest)
+
+
+def assets_digest(layout: ProjectLayout) -> str | None:
+    """The SHA-256 of ``sinsekvo/.installation.json`` if it is a regular file in the repository."""
+    path = layout.installation_manifest_path
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(layout.root.resolve()) or not resolved.is_file():
+            return None
+        return sha256_digest(resolved.read_bytes())
+    except OSError:
+        return None
+
+
+def _route_text(route: Route | None) -> str:
+    return "none" if route is None else f"{route.worker} ({route.model}, {route.effort})"
+
+
+def snapshot_differences(previous: ProvenanceSnapshot, current: ProvenanceSnapshot) -> list[str]:
+    """Each difference between two snapshots, in stage order, for messages."""
+    found = []
+    for stage in _STAGE_ORDER:
+        old = previous.routing.get(stage)
+        new = current.routing.get(stage)
+        if old != new:
+            found.append(f"{stage}: {_route_text(old)} -> {_route_text(new)}")
+    if previous.config_digest != current.config_digest:
+        found.append(f"configuration: {previous.config_digest} -> {current.config_digest}")
+    if previous.assets_digest != current.assets_digest:
+        found.append(f"managed assets: {previous.assets_digest} -> {current.assets_digest}")
+    return found
+
+
+def current_routing(loaded: LoadedConfig) -> dict[StageName, Route]:
+    """The route of every stage under the configuration as it is now."""
+    return {
+        stage.value: Route(worker=route.worker, model=route.model, effort=route.effort)
+        for stage, route in resolve_routes(loaded).items()
+    }
+
+
+def current_snapshot(layout: ProjectLayout, loaded: LoadedConfig) -> ProvenanceSnapshot:
+    """The snapshot a run would start under now."""
+    routing: dict[str, Route] = dict(current_routing(loaded).items())
+    return ProvenanceSnapshot(loaded.digest, routing, assets_digest(layout))

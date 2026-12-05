@@ -5,6 +5,7 @@ record first, then the authoritative state and its event, and only then the
 checkbox in ``plan.md`` or the completion record in ``metadata.json``.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -71,9 +72,14 @@ def archive_exit(
     intent: IntentRecord,
     change_id: str,
     verified: Fingerprint,
+    active: Iterable[str] | None = None,
 ) -> GateFailure | ArchiveOutcome:
-    """D15: the change left the active set for exactly one new, unaltered archive."""
-    active = workspace.adapter().list_changes().names()
+    """The change left the active set for exactly one new, unaltered archive.
+
+    ``active`` names the active changes; without it the adapter lists them.
+    Reconciliation passes the names it read from disk.
+    """
+    active = list(workspace.adapter().list_changes().names() if active is None else active)
     if change_id in active:
         return GateFailure(CHANGE_STILL_ACTIVE, f"OpenSpec change `{change_id}` is still active")
     before_archives = set(intent.pre_operation.get("archives", []))
@@ -209,8 +215,8 @@ def write_final_intent(
     at: datetime,
 ) -> str:
     approval = state.approval
-    if approval is None or state.run is None:
-        raise RuntimeError("final acceptance needs a current approval and an active run")
+    if approval is None:
+        raise RuntimeError("final acceptance needs a current approval")
     report = workspace.layout.plans_dir / paths.plan_id / REPORT_FILE
     return write_intent(
         paths,
@@ -221,7 +227,7 @@ def write_final_intent(
         change_id=None,
         stage="verify",
         attempt=None,
-        run_id=state.run.run_id,
+        run_id=state.run.run_id if state.run is not None else "",
         at=at,
         pre_operation={
             "finalEvidence": evidence,

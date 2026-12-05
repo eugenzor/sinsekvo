@@ -1,6 +1,7 @@
 """The repository lock, run tokens, heartbeats and the state mutex."""
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -65,6 +66,7 @@ def test_run_lock_content_has_no_token(layout: ProjectLayout) -> None:
         "command",
         "runId",
         "tokenDigest",
+        "createdByPid",
         "owner",
         "acquiredAt",
         "heartbeatAt",
@@ -74,7 +76,9 @@ def test_run_lock_content_has_no_token(layout: ProjectLayout) -> None:
     assert document["runId"] == run_id
     assert document["tokenDigest"] == token_digest(token)
     assert document["tokenDigest"].startswith("sha256:")
-    assert set(document["owner"]) == {"host", "user"}
+    assert set(document["owner"]) == {"host", "user", "pid"}
+    assert document["owner"]["pid"] is None
+    assert document["createdByPid"] == os.getpid()
     assert document["acquiredAt"] == document["heartbeatAt"] == "2026-12-03T10:00:00Z"
     assert token not in _lock_bytes(layout).decode()
 

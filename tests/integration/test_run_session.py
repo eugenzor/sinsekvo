@@ -20,12 +20,14 @@ from tests.fixtures.engine import (
     events_of,
     lock_path,
     start,
+    start_competing,
     state_of,
     write_demo_plan,
 )
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plan_corpus import invalid_plan
 from tests.fixtures.plans import chained_items, write_plan
+from tests.fixtures.processes import living_process
 from tests.fixtures.runtime import runtime_snapshot
 
 DEFAULT_ROUTING = {
@@ -58,12 +60,24 @@ def test_first_start(initialized_repo: Path) -> None:
         "stateRevision",
         "status",
         "configDigest",
+        "provenanceDigest",
+        "acknowledgedProvenance",
         "routing",
         "baseline",
         "resumed",
         "resumedTargets",
+        "repairs",
+        "interruptedRun",
+        "lockTakenOver",
         "completedAt",
+        "archivePath",
     }
+    assert (document["repairs"], document["interruptedRun"], document["lockTakenOver"]) == (
+        [],
+        None,
+        None,
+    )
+    assert document["provenanceDigest"].startswith("sha256:")
     assert (document["status"], document["resumed"], document["stateRevision"]) == (
         "running",
         False,
@@ -105,7 +119,8 @@ def test_competing_runner_changes_nothing(initialized_repo: Path) -> None:
     first = start(initialized_repo).json()
     before = runtime_snapshot(initialized_repo)
 
-    second = start(initialized_repo)
+    with living_process() as other_session:
+        second = start_competing(initialized_repo, other_session)
 
     assert second.returncode == 5
     assert second.json()["error"]["code"] == "lock.held"
@@ -418,16 +433,28 @@ def test_blocked_with_budget_exhausted_refuses(
     assert runtime_snapshot(initialized_repo) == before
 
 
-def test_interrupted_run_without_lock(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
-    prepare(initialized_repo, fake_openspec)
+def test_lock_removed_by_hand_continues_the_plan(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.open("001", "propose")
+    former = agent.run_id
     lock_path(initialized_repo).unlink()
-    before = runtime_snapshot(initialized_repo)
 
     result = start(initialized_repo)
 
-    assert result.returncode == 3
-    assert result.json()["error"]["code"] == "run.interrupted"
-    assert runtime_snapshot(initialized_repo) == before
+    assert result.returncode == 0, result.stderr
+    document = result.json()
+    assert (document["interruptedRun"], document["resumed"]) == (former, True)
+    state = state_of(initialized_repo)
+    assert [run["runId"] for run in state["runs"]] == [former, document["runId"]]
+    assert state["runs"][0]["endReason"] == "interrupted"
+    item = state["items"]["001"]
+    assert (item["stage"], item["attempts"][-1]["result"]) == ("propose", "open")
+    assert [event["type"] for event in events_of(initialized_repo)[-2:]] == [
+        "run.interrupted",
+        "run.started",
+    ]
 
 
 def test_heartbeat_changes_only_the_lock(

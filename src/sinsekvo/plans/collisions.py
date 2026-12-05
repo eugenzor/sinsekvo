@@ -25,6 +25,8 @@ from sinsekvo.plans.models import parse_plan
 from sinsekvo.plans.parser import Outline
 from sinsekvo.plans.rules import identifier_problem
 
+OtherPlanReading = tuple[frozenset[str], str | None]
+
 
 def _safe_change_ids(outline: Outline) -> Iterator[tuple[str, int]]:
     """Every well-formed change ID of the outline with the line of its entry."""
@@ -71,6 +73,26 @@ def _read_other_plan(
     return change_ids, None
 
 
+class CollisionCache:
+    """The change IDs read from other plans, shared by the validations of one invocation.
+
+    ``list`` validates every plan, and each validation reads every other plan;
+    with the cache each plan file is parsed once as "other plan". A reading is
+    keyed by the resolved directory and the plan ID its location implies.
+    """
+
+    def __init__(self) -> None:
+        self._readings: dict[tuple[Path, str | None], OtherPlanReading] = {}
+
+    def reading(
+        self, layout: ProjectLayout, directory: Path, expected_plan_id: str | None
+    ) -> OtherPlanReading:
+        key = (directory.resolve(), expected_plan_id)
+        if key not in self._readings:
+            self._readings[key] = _read_other_plan(layout, directory, expected_plan_id)
+        return self._readings[key]
+
+
 def _other_plans(layout: ProjectLayout, own: Path) -> Iterator[tuple[Path, str | None]]:
     """Every other plan directory with the plan ID its name implies, if it implies one.
 
@@ -92,6 +114,7 @@ def collision_diagnostics(
     *,
     openspec_dir: Path,
     owned_change_ids: frozenset[str],
+    cache: CollisionCache | None = None,
 ) -> tuple[Diagnostic, ...]:
     """Collisions of the outline's change IDs with other plans and with OpenSpec changes.
 
@@ -103,7 +126,11 @@ def collision_diagnostics(
     used_by: dict[str, list[str]] = {}
     for other, expected_plan_id in _other_plans(layout, directory.path):
         label = layout.relative(other)
-        change_ids, uncertainty = _read_other_plan(layout, other, expected_plan_id)
+        change_ids, uncertainty = (
+            _read_other_plan(layout, other, expected_plan_id)
+            if cache is None
+            else cache.reading(layout, other, expected_plan_id)
+        )
         for change_id in change_ids:
             used_by.setdefault(change_id, []).append(label)
         if uncertainty is not None:

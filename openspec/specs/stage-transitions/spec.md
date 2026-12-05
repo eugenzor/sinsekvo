@@ -160,7 +160,7 @@ After the Archive gate holds, Sinsekvo SHALL write the completion intent, record
 - **THEN** no marker changes
 
 ### Requirement: Bounded failure policy
-`failed` and `blocked` outcomes and failed gates SHALL close the open attempt with that result. A failed stage stays at its stage while its attempts under the current approval are fewer than `execution.max_attempts_per_stage`, and is otherwise blocked with `attempts.exhausted`. A `blocked` outcome blocks at once. A blocked target keeps its stage.
+`failed` and `blocked` outcomes and failed gates SHALL close the open attempt with that result. A failed stage stays at its stage while its attempts under the current approval are fewer than `execution.max_attempts_per_stage`, and is otherwise blocked with `attempts.exhausted`. A `blocked` outcome blocks at once. A blocked target keeps its stage. An attempt closed as `interrupted` keeps its number and is not counted against the budget.
 
 #### Scenario: Retry within the budget
 - **WHEN** the first Apply attempt fails and two attempts are allowed
@@ -173,6 +173,10 @@ After the Archive gate holds, Sinsekvo SHALL write the completion intent, record
 #### Scenario: Nothing completes by stopping
 - **WHEN** an item fails or is blocked at any stage
 - **THEN** its box stays unchecked, no later item can be started, and Archive cannot be started for it
+
+#### Scenario: Interrupted attempt
+- **WHEN** Apply attempt 1 was closed as `interrupted`, attempt 2 failed and two attempts are allowed
+- **THEN** Apply attempt 3 may be started, and re-invoking Apply without a provenance change never closes or resets an attempt
 
 ### Requirement: Repair after failed verification
 A `failed` Verify outcome SHALL be treated as repairable: it requires evidence with findings, invalidates the item's verification and returns the same item to `apply`, provided both the Verify and the Apply budgets allow another attempt; otherwise the item is blocked at `verify`. A failed Verify gate keeps the item at `verify`.

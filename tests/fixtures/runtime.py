@@ -74,6 +74,7 @@ def approved_state(plan_id: str = "demo", item_ids: tuple[str, ...] = ("001",)) 
         final=FinalState(
             status="pending", stage="verify", attempts=[], checkpoints={}, blocker=None
         ),
+        archive=None,
     )
 
 

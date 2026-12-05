@@ -26,7 +26,7 @@ from sinsekvo.persistence.state import (
     PlanState,
     PlanStatus,
     end_active_run,
-    load_state,
+    load_for_update,
     next_state,
     persist,
 )
@@ -41,6 +41,7 @@ STARTED_ITEM_CHANGED = "approval.started_item_changed"
 REVISION_REGRESSED = "approval.revision_regressed"
 ITEM_BEFORE_STARTED = "approval.item_before_started"
 PLAN_COMPLETED = "plan.completed"
+PLAN_ARCHIVED = "plan.archived"
 RUN_INTERRUPTED = "run.interrupted"
 
 _DEFINITION_HEADER = b"sinsekvo item definition v1\n"
@@ -238,6 +239,7 @@ def _new_state(paths: RuntimePaths, plan: Plan, approval: Approval, at: datetime
         final=FinalState(
             status="pending", stage="verify", attempts=[], checkpoints={}, blocker=None
         ),
+        archive=None,
     )
 
 
@@ -249,7 +251,15 @@ def approve_plan(
     paths = workspace.runtime(plan_id)
     require_runtime_directory(workspace.layout)
     with command_lock(workspace.layout, plan_id=plan_id, command="plan approve", at=at):
-        state = load_state(paths)
+        state = load_for_update(paths)
+        if state is not None and state.status == "archived":
+            raise BlockedError(
+                f"plan `{plan_id}` was archived"
+                + ("" if state.archive is None else f" to {state.archive.path}")
+                + "; an archived plan is final",
+                code=PLAN_ARCHIVED,
+                remediation="start a new initiative under another plan ID",
+            )
         if state is not None and state.status == "completed":
             raise BlockedError(
                 f"plan `{plan_id}` was completed at {state.completed_at}; it is final",
@@ -260,6 +270,7 @@ def approve_plan(
                 f"run {state.run.run_id} of plan `{plan_id}` is recorded as active, but no lock "
                 "holds it; the interrupted run must be resolved first",
                 code=RUN_INTERRUPTED,
+                remediation=f"run `sinsekvo run recover {plan_id}` or invoke Apply again",
             )
         valid = validate_with_state(workspace, plan_id, state)
         if valid.digest.value != expected:

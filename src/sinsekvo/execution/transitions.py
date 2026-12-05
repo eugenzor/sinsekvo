@@ -13,20 +13,23 @@ from typing import Any, Literal, NoReturn
 from sinsekvo.core.clock import format_timestamp
 from sinsekvo.errors import BlockedError, InvalidInputError, LockConflictError
 from sinsekvo.execution import gates
-from sinsekvo.execution.approval import approval_mismatch, invalidate, item_definition_digest
+from sinsekvo.execution.approval import approval_mismatch, invalidate
+from sinsekvo.execution.bookkeeping import (
+    accept_plan,
+    close_attempt,
+    complete_item,
+    return_to_verify,
+)
 from sinsekvo.execution.completion import (
     ArchiveOutcome,
     archive_exit,
     archive_preconditions,
-    record_plan_completion,
     report_problem,
-    tick_checkbox,
-    write_completion_intent,
-    write_final_intent,
 )
 from sinsekvo.execution.dispatch import require_item, require_one_target, route_of, select_next
 from sinsekvo.execution.gates import GateFailure
 from sinsekvo.execution.plan_access import ValidPlan, Workspace, check_approval, validate_with_state
+from sinsekvo.execution.plan_archive import archive_plan
 from sinsekvo.execution.policy import (
     ATTEMPTS_EXHAUSTED,
     STAGE_BLOCKED,
@@ -54,6 +57,7 @@ from sinsekvo.persistence.state import (
     Provenance,
     StageName,
     Verification,
+    load_for_update,
     load_state,
     next_state,
     persist,
@@ -251,7 +255,7 @@ def _prepare(
     request: TransitionRequest,
     at: datetime,
 ) -> _Step:
-    state = load_state(paths)
+    state = load_for_update(paths)
     if state is None or state.run is None or state.run.run_id != request.run_id:
         raise LockConflictError(
             f"the state of plan `{request.plan_id}` does not record run {request.run_id} as active",
@@ -264,8 +268,10 @@ def _prepare(
             code=STALE_REVISION,
             remediation="read the current revision with `sinsekvo run next` and retry",
         )
-    if state.status == "completed":
-        raise _invalid(f"plan `{request.plan_id}` is completed; no further transition is possible")
+    if state.status in ("completed", "archived"):
+        raise _invalid(
+            f"plan `{request.plan_id}` is {state.status}; no further transition is possible"
+        )
     valid = validate_with_state(workspace, request.plan_id, state)
     approval = check_approval(state, valid.digest)
     if approval == "missing":
@@ -340,15 +346,13 @@ def _require_fresh_verification(step: _Step, record: ItemState) -> None:
     if not reasons:
         return
     message = "the verification is stale: " + "; ".join(reasons)
-    updated = step.transitioned(
-        "verification.stale", {"outcome": "started", "reason": VERIFICATION_STALE}
+    return_to_verify(
+        step.paths,
+        step.state,
+        _item_id(step),
+        step.at,
+        {"outcome": "started", "reason": VERIFICATION_STALE},
     )
-    target = updated.items[_item_id(step)]
-    target.verification = None
-    target.stage = "verify"
-    target.status = "running"
-    updated.status = "running"
-    persist(step.paths, updated)
     raise BlockedError(
         message,
         code=VERIFICATION_STALE,
@@ -501,15 +505,16 @@ def _load_closing_evidence(step: _Step, attempt: Attempt) -> AcceptedEvidence | 
 def _close_attempt(
     target: Target, number: int, step: _Step, result: AttemptResult, reason: str | None
 ) -> Attempt:
-    attempt = next(
-        a for a in target.attempts if a.stage == step.request.stage and a.number == number
+    return close_attempt(
+        target,
+        step.request.stage,
+        number,
+        step.at,
+        result,
+        reason,
+        observed_model=step.request.observed_model,
+        observed_effort=step.request.observed_effort,
     )
-    attempt.finished_at = step.stamp
-    attempt.result = result
-    attempt.reason = reason
-    attempt.provenance.observed_model = observed(step.request.observed_model)
-    attempt.provenance.observed_effort = observed(step.request.observed_effort)
-    return attempt
 
 
 def _apply_failure_rule(
@@ -718,41 +723,43 @@ def _complete_item(
     item = step.item
     if item is None:
         raise RuntimeError("only items complete through Archive")
-    write_completion_intent(
-        step.paths, step.state, item.id, outcome.path, step.at, item.marker_offset, item.checked
+    updated = complete_item(
+        step.workspace,
+        step.paths,
+        step.state,
+        item,
+        attempt.number,
+        accepted.ref,
+        outcome.path,
+        step.at,
+        step.lock,
+        data=data,
+        observed_model=step.request.observed_model,
+        observed_effort=step.request.observed_effort,
     )
-    updated = step.transitioned("item.completed", {**data, "archivePath": outcome.path})
-    target = updated.items[item.id]
-    _close_attempt(target, attempt.number, step, "passed", None).evidence = accepted.ref
-    target.checkpoints["archive"] = Checkpoint(
-        attempt=attempt.number, at=step.stamp, evidence=accepted.ref
-    )
-    target.status = "completed"
-    target.stage = "done"
-    target.archive_path = outcome.path
-    target.completed_at = step.stamp
-    target.definition_digest = item_definition_digest(item)
-    persist(step.paths, updated)
-    tick_checkbox(step.workspace, step.paths, updated, item.id, step.at, step.lock)
     return step.result(updated, attempt.number)
 
 
 def _accept_plan(
     step: _Step, attempt: Attempt, accepted: AcceptedEvidence, data: dict[str, Any]
 ) -> TransitionResult:
-    write_final_intent(
-        step.workspace, step.paths, step.state, accepted.ref.model_dump(mode="json"), step.at
+    updated = accept_plan(
+        step.workspace,
+        step.paths,
+        step.state,
+        attempt.number,
+        accepted.ref,
+        step.valid.digest,
+        step.at,
+        data=data,
+        observed_model=step.request.observed_model,
+        observed_effort=step.request.observed_effort,
     )
-    updated = step.transitioned("plan.completed", {**data, "report": "report.md"})
-    final = updated.final
-    _close_attempt(final, attempt.number, step, "passed", None).evidence = accepted.ref
-    final.checkpoints["verify"] = Checkpoint(
-        attempt=attempt.number, at=step.stamp, evidence=accepted.ref
-    )
-    final.status = "completed"
-    final.stage = "done"
-    updated.status = "completed"
-    updated.completed_at = step.stamp
-    persist(step.paths, updated)
-    record_plan_completion(step.workspace, step.request.plan_id, step.valid.digest, step.at)
+    if step.workspace.loaded.config.execution.archive_plan_automatically:
+        archive_plan(
+            step.workspace, step.request.plan_id, step.at, step.lock, active_run=step.request.run_id
+        )
+        archived = load_state(step.paths)
+        if archived is not None:
+            updated = archived
     return step.result(updated, attempt.number)

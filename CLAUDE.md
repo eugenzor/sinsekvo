@@ -51,12 +51,23 @@ CI sets `SINSEKVO_REQUIRE_OPENSPEC=1` and installs the OpenSpec release pinned i
 
 ## Execution conventions
 
-- `state.json` changes only through the transition builder: `next_state` copies the state with the next revision and a new transition, the caller adjusts the copy, and `persist` writes it atomically and then appends its event. Only the first approval builds a state from scratch. Nothing else writes `state.json` or `events.jsonl`.
-- Every mutating command uses the lock protocol in `persistence/lock.py`: one-shot commands (`plan approve`, `plan record`) hold a `command_lock`; `run start` acquires a run lock; every other run command presents the run ID and token through `verify_run_owner` and works under `state_mutex`. No lock is ever removed because of its age.
+- `state.json` changes only through the transition builder: `next_state` copies the state with the next revision and a new transition, the caller adjusts the copy, and `persist` writes it atomically and then appends its event. Only the first approval and the evidence-backed reconstruction in `reconcile/rebuild.py` build a state from scratch. Nothing else writes `state.json` or `events.jsonl`.
+- Every mutating command uses the lock protocol in `persistence/lock.py`: one-shot commands (`plan approve`, `plan record`, `archive`) hold a `command` lock; `run start` acquires a run lock and `run recover` without run credentials a `command` lock, both through `acquire_or_take_over`; every other run command, and `run recover` with run credentials, presents the run ID and token through `verify_run_owner` and works under `state_mutex`. No lock is ever removed because of its age.
 - Write the intent record before a stage whose worker mutates the repository or OpenSpec, and order completion as intent, state, event, then `plan.md` or `metadata.json`.
-- The CLI runs only read-only Git and OpenSpec commands. `execution/worktree.py` is the only module that names `git` (`rev-parse`, `status`, `ls-files`); the OpenSpec adapter has no mutating method. The CLI never resets, cleans, checks out, stashes or rolls anything back.
+- The CLI runs only read-only Git and OpenSpec commands. `execution/worktree.py` is the only module that names `git` (`rev-parse`, `status`, `ls-files`); the OpenSpec adapter has no mutating method. The CLI never resets, cleans, checks out, stashes or rolls anything back. `execution/plan_archive.py` is the only code that moves a plan directory: one `rename` into `sinsekvo/archive/`, after its intent and the `archived` state.
 - A change of the evidence schema needs a new `EVIDENCE_SCHEMA_VERSION`, and a change of the fingerprint inputs or framing a new `FINGERPRINT_VERSION`, like `DIGEST_VERSION` for plans.
 - `tests/fixtures/agent.py` is the simulated Apply skill. Engine scenarios drive it in process (`invoke_cli`); end-to-end tests drive it through `run_cli` with the Git wrapper and check that Sinsekvo only read Git and OpenSpec.
+
+## Recovery conventions
+
+- `reconcile/engine.py` is the only place that compares a plan's records with the repository. `status`, `list` and `run reconcile` use it and never write, lock or start OpenSpec; they read the OpenSpec tree from disk.
+- A new finding needs a code constant in `reconcile/findings.py`, listed in `ALL_CODES`, one fixed action per situation, and a test. A code is never reused for a different meaning.
+- A repair in `reconcile/repairs.py` reuses the engine's own operation: `execution/bookkeeping.py` (item completion, the stale-verification return, final acceptance, the end of an interrupted run), `tick_checkbox`, `record_plan_completion`, `load_for_update` and `archive_plan`. There is no second implementation of a transition.
+- Commands that change a state load it with `load_for_update`, which appends a missing last event first; read-only commands use `load_state`.
+- The lock file is changed or removed only inside `lock_guard`, and a lock is taken over only through `take_over` (called by `acquire_or_take_over`). Ownership is classified by `classify_owner` from the recorded processes and the state, never from elapsed time; an ambiguous owner is taken over only with `--take-over-lock <lock-id>`. A command that took a lock over changes the state only under the plan's state mutex (`plan_mutex`).
+- The owner process of a run is named by the caller (`run start --owner-pid`), never guessed from Sinsekvo's own process tree.
+- A changed provenance snapshot (configuration digest, routing, managed asset manifest) is acknowledged with `run start --acknowledge-provenance <digest>`; earlier run records and attempts are never rewritten.
+- `tests/fixtures/crash.py` kills a real CLI process at a named write; the simulated agent's `end_session` and `new_session` model a dying agent session. Read-only views are checked with `tests/fixtures/snapshots.py` (content and modification time).
 
 ## Test conventions
 

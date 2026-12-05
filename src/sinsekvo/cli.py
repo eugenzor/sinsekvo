@@ -16,12 +16,23 @@ from sinsekvo.errors import ExitCode
 from sinsekvo.execution.approval import approve_plan
 from sinsekvo.execution.dispatch import next_disposition, stage_context
 from sinsekvo.execution.plan_access import Workspace, recorded_ownership
-from sinsekvo.execution.session import PreflightFailedError, end_run, run_heartbeat, start_run
+from sinsekvo.execution.plan_archive import archive_command
+from sinsekvo.execution.session import (
+    PreflightFailedError,
+    RepairBlockedError,
+    end_run,
+    run_heartbeat,
+    start_run,
+)
 from sinsekvo.execution.transitions import TransitionRequest, run_transition
 from sinsekvo.installer.initialize import initialize
 from sinsekvo.output import command_errors, diagnostic, emit_json, emit_text
 from sinsekvo.persistence.lock import command_lock
 from sinsekvo.plans.service import PlanInvalidError, record_activity, validate_plan
+from sinsekvo.reconcile.commands import reconcile_plan, recover_plan, report_lines
+from sinsekvo.reporting.listing import list_plans, text_lines
+from sinsekvo.reporting.status import plan_status
+from sinsekvo.reporting.terminal import printable
 
 app = typer.Typer(
     name="sinsekvo",
@@ -69,6 +80,30 @@ RunTokenOption = Annotated[
     ),
 ]
 
+OwnerPidOption = Annotated[
+    int | None,
+    typer.Option(
+        "--owner-pid",
+        envvar="SINSEKVO_OWNER_PID",
+        show_envvar=True,
+        min=1,
+        help=(
+            "The long-lived process that drives the run, such as the agent session; the run's "
+            "lock is abandoned once it is gone. Without it, liveness is never guessed."
+        ),
+    ),
+]
+
+TakeOverLockOption = Annotated[
+    str | None,
+    typer.Option(
+        "--take-over-lock",
+        help=(
+            "Confirm that the holder of the repository lock with this ID is gone and take the "
+            "lock over; needed only when its ownership cannot be established."
+        ),
+    ),
+]
 
 ItemIdArgument = Annotated[
     str | None,
@@ -167,6 +202,12 @@ def _plan_diagnostics() -> Iterator[None]:
         for finding in error.result.diagnostics:
             diagnostic(finding.to_stderr())
         raise
+    except RepairBlockedError as error:
+        for blocker in error.findings:
+            diagnostic(f"blocked: {blocker.to_text()}")
+            if blocker.remediation is not None:
+                diagnostic(f"fix: {blocker.remediation}")
+        raise
     except PreflightFailedError as error:
         for check in error.findings:
             diagnostic(f"{check.severity}: [{check.check}] {check.message}")
@@ -259,6 +300,18 @@ def run_start(
             ),
         ),
     ] = False,
+    owner_pid: OwnerPidOption = None,
+    take_over_lock: TakeOverLockOption = None,
+    acknowledge_provenance: Annotated[
+        str | None,
+        typer.Option(
+            "--acknowledge-provenance",
+            help=(
+                "Acknowledge a changed routing, configuration or managed asset set since the "
+                "previous run by the provenance digest the refusal named."
+            ),
+        ),
+    ] = None,
     json_output: JsonOption = False,
 ) -> None:
     """Start a run of an approved plan, or continue it; never resets progress."""
@@ -271,6 +324,9 @@ def run_start(
             start=Path.cwd(),
             home=Path.home(),
             at=utc_now(),
+            owner_pid=owner_pid,
+            take_over_lock=take_over_lock,
+            acknowledge_provenance=acknowledge_provenance,
         )
     if json_output:
         emit_json(result.to_json())
@@ -437,3 +493,97 @@ def run_transition_command(
         emit_json(result.to_json())
     else:
         emit_text(result.to_text())
+
+
+@run_app.command("reconcile")
+@command_errors
+def run_reconcile(plan_id: PlanIdArgument, json_output: JsonOption = False) -> None:
+    """Report drift between the plan's records and the repository. Changes nothing."""
+    workspace = Workspace.discover(Path.cwd())
+    report = reconcile_plan(workspace, plan_id)
+    if json_output:
+        emit_json(report.to_json())
+    else:
+        for line in report_lines(report):
+            emit_text(line)
+
+
+@run_app.command("recover")
+@command_errors
+def run_recover(
+    plan_id: PlanIdArgument,
+    run_id: Annotated[
+        str | None,
+        typer.Option("--run-id", help="Recover on behalf of the active run with this ID."),
+    ] = None,
+    run_token: Annotated[
+        str | None,
+        typer.Option(
+            "--run-token",
+            envvar="SINSEKVO_RUN_TOKEN",
+            show_envvar=True,
+            help="The token of the active run, with --run-id.",
+        ),
+    ] = None,
+    take_over_lock: TakeOverLockOption = None,
+    json_output: JsonOption = False,
+) -> None:
+    """Apply the safe repairs of an interrupted plan under the lock; report what remains."""
+    workspace = Workspace.discover(Path.cwd())
+    with _plan_diagnostics():
+        result = recover_plan(
+            workspace,
+            plan_id,
+            utc_now(),
+            run_id=run_id,
+            token=run_token if run_id is not None else None,
+            take_over_lock=take_over_lock,
+        )
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        for line in result.to_text():
+            emit_text(line)
+    if result.blocked:
+        for finding in result.report.blocking:
+            diagnostic(f"blocked: {finding.to_text()}")
+        raise typer.Exit(int(ExitCode.BLOCKED))
+
+
+@app.command("archive")
+@command_errors
+def archive(plan_id: PlanIdArgument, json_output: JsonOption = False) -> None:
+    """Move a plan with confirmed final acceptance to sinsekvo/archive/."""
+    workspace = Workspace.discover(Path.cwd())
+    with _plan_diagnostics():
+        result = archive_command(workspace, plan_id, utc_now())
+    if json_output:
+        emit_json(result.to_json())
+    else:
+        emit_text(result.to_text())
+
+
+@app.command("status")
+@command_errors
+def status(plan_id: PlanIdArgument, json_output: JsonOption = False) -> None:
+    """Show where a plan stands: items, stages, blockers, drift and the next action."""
+    workspace = Workspace.discover(Path.cwd())
+    view = plan_status(workspace, plan_id)
+    if json_output:
+        emit_json(view.to_json())
+    else:
+        for line in view.to_text():
+            emit_text(line)
+
+
+@app.command("list")
+@command_errors
+def list_command(json_output: JsonOption = False) -> None:
+    """List every plan that is not archived, with its verified progress. Changes nothing."""
+    workspace = Workspace.discover(Path.cwd())
+    rows = list_plans(workspace)
+    if json_output:
+        emit_json({"plans": [row.to_json() for row in rows]})
+    else:
+        for line in text_lines(rows, utc_now()):
+            emit_text(printable(line))

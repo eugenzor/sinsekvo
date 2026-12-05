@@ -38,7 +38,7 @@ def test_only_implemented_commands_are_registered() -> None:
             for command in application.registered_commands
         ]
 
-    assert names(app) == ["init", "doctor"]
+    assert names(app) == ["init", "doctor", "archive", "status", "list"]
     assert [group.typer_instance for group in app.registered_groups] == [plan_app, run_app]
     assert (plan_app.info.name, run_app.info.name) == ("plan", "run")
     assert names(plan_app) == ["validate", "approve", "record"]
@@ -50,6 +50,8 @@ def test_only_implemented_commands_are_registered() -> None:
         "next",
         "context",
         "transition",
+        "reconcile",
+        "recover",
     ]
     assert plan_app.registered_groups == run_app.registered_groups == []
 
@@ -61,10 +63,26 @@ def test_help_lists_the_plan_and_run_commands(tmp_path: Path) -> None:
     start = run_cli("run", "start", "--help", cwd=tmp_path)
 
     assert root.returncode == plan.returncode == run.returncode == start.returncode == 0
-    for command in ("init", "doctor", "plan", "run"):
+    for command in ("init", "doctor", "plan", "run", "status", "list", "archive"):
         assert command in root.stdout
     for command in ("validate", "approve", "record"):
         assert command in plan.stdout
-    for command in ("start", "next", "context", "transition", "heartbeat", "pause", "release"):
+    for command in (
+        "start",
+        "next",
+        "context",
+        "transition",
+        "heartbeat",
+        "pause",
+        "release",
+        "reconcile",
+        "recover",
+    ):
         assert command in run.stdout
-    assert "--approve-baseline" in start.stdout
+    for option in (
+        "--approve-baseline",
+        "--owner-pid",
+        "--take-over-lock",
+        "--acknowledge-provenance",
+    ):
+        assert option in start.stdout

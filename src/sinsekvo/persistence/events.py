@@ -7,11 +7,12 @@ newline, then flushed and synced. Existing lines are never changed.
 import json
 import os
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from sinsekvo.core.clock import format_timestamp
 from sinsekvo.core.fields import Timestamp
@@ -25,6 +26,7 @@ TransitionType = Literal[
     "run.started",
     "run.paused",
     "run.released",
+    "run.interrupted",
     "stage.started",
     "stage.passed",
     "stage.failed",
@@ -32,6 +34,8 @@ TransitionType = Literal[
     "verification.stale",
     "item.completed",
     "plan.completed",
+    "state.reconstructed",
+    "plan.archived",
 ]
 
 
@@ -122,3 +126,51 @@ def read_events(path: Path) -> list[Event]:
     return [
         Event.model_validate_json(line) for line in path.read_bytes().splitlines() if line.strip()
     ]
+
+
+_TAIL_CHUNK = 4096
+
+
+def _last_line(path: Path) -> bytes | None:
+    """The last non-blank line of ``path``, read backwards from its end; ``None`` if none."""
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError:
+        return None
+    with handle:
+        position = handle.seek(0, os.SEEK_END)
+        buffer = b""
+        while position > 0:
+            size = min(_TAIL_CHUNK, position)
+            position -= size
+            handle.seek(position)
+            buffer = handle.read(size) + buffer
+            stripped = buffer.rstrip()
+            index = stripped.rfind(b"\n")
+            if index >= 0:
+                return stripped[index + 1 :]
+        stripped = buffer.strip()
+        return stripped or None
+
+
+@dataclass(frozen=True)
+class LastEvent:
+    """The last line of the log: nothing, an event, or a line that does not parse."""
+
+    event: Event | None
+    readable: bool
+
+    @property
+    def empty(self) -> bool:
+        return self.readable and self.event is None
+
+
+def last_event(path: Path) -> LastEvent:
+    """The last event of the log without reading the whole file. Nothing is written."""
+    line = _last_line(path)
+    if line is None:
+        return LastEvent(None, True)
+    try:
+        return LastEvent(Event.model_validate_json(line), True)
+    except ValidationError:
+        return LastEvent(None, False)

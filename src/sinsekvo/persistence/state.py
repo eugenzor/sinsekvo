@@ -14,8 +14,8 @@ from pydantic import Field, ValidationError
 
 from sinsekvo.core.atomic import atomic_write_bytes
 from sinsekvo.core.fields import ChangeIdText, NonBlankText, PlanIdText, Sha256Value, Timestamp
-from sinsekvo.errors import InvalidInputError
-from sinsekvo.persistence.events import Transition, append_event, event_for
+from sinsekvo.errors import BlockedError, InvalidInputError
+from sinsekvo.persistence.events import LastEvent, Transition, append_event, event_for, last_event
 from sinsekvo.persistence.records import RuntimeRecord, describe_validation_error
 from sinsekvo.persistence.runtime import RuntimePaths
 from sinsekvo.verification.fingerprint import Fingerprint
@@ -24,14 +24,19 @@ STATE_SCHEMA_VERSION: Final = 1
 
 STATE_INVALID = "state.invalid"
 STATE_UNSUPPORTED_SCHEMA_VERSION = "state.unsupported_schema_version"
+EVENTS_INCONSISTENT = "events.inconsistent"
 
-PlanStatus = Literal["proposed", "approved", "running", "paused", "blocked", "completed"]
+EventGap = Literal["none", "missing", "inconsistent"]
+
+PlanStatus = Literal[
+    "proposed", "approved", "running", "paused", "blocked", "completed", "archived"
+]
 TargetStatus = Literal["pending", "running", "blocked", "completed"]
 StageName = Literal["explore", "propose", "apply", "verify", "archive"]
 ItemStage = Literal["explore", "propose", "apply", "verify", "archive", "done"]
 FinalStage = Literal["verify", "done"]
-AttemptResult = Literal["open", "passed", "failed", "blocked"]
-RunEndReason = Literal["paused", "released", "approval-invalidated"]
+AttemptResult = Literal["open", "passed", "failed", "blocked", "interrupted"]
+RunEndReason = Literal["paused", "released", "approval-invalidated", "interrupted"]
 BaselineSource = Literal["flag", "config"]
 
 
@@ -74,6 +79,8 @@ class RunRecord(RuntimeRecord):
     end_reason: RunEndReason | None
     config_digest: Sha256Value
     routing: dict[StageName, Route]
+    assets_digest: Sha256Value | None
+    acknowledged_provenance: Sha256Value | None
 
 
 class EvidenceRef(RuntimeRecord):
@@ -160,6 +167,13 @@ class FinalState(RuntimeRecord):
     blocker: Blocker | None
 
 
+class ArchiveRecord(RuntimeRecord):
+    """Where the initiative was archived and when."""
+
+    path: str
+    archived_at: Timestamp
+
+
 class PlanState(RuntimeRecord):
     """The content of ``state.json``, members in the order they are written."""
 
@@ -178,6 +192,7 @@ class PlanState(RuntimeRecord):
     runs: list[RunRecord]
     items: dict[str, ItemState]
     final: FinalState
+    archive: ArchiveRecord | None
 
     def owned_change_ids(self) -> frozenset[str]:
         """The change IDs this plan created or adopted."""
@@ -273,3 +288,61 @@ def persist(paths: RuntimePaths, state: PlanState) -> None:
     append_event(
         paths.events, event_for(state.plan_id, state.state_revision, state.last_transition)
     )
+
+
+def event_gap(state: PlanState, last: LastEvent) -> EventGap:
+    """How the log's last line relates to the state.
+
+    ``missing`` means exactly the event of the current revision is absent, which
+    a crash between the state write and the event append leaves behind.
+    """
+    event = last.event
+    if event is not None and event.plan_id == state.plan_id:
+        if (event.state_revision, event.transition_id) == (
+            state.state_revision,
+            state.last_transition.id,
+        ):
+            return "none"
+        if event.state_revision == state.state_revision - 1:
+            return "missing"
+    if last.empty and state.state_revision == 1:
+        return "missing"
+    return "inconsistent"
+
+
+def describe_event_gap(state: PlanState, last: LastEvent) -> str:
+    """Why the log disagrees with the state, for messages."""
+    if not last.readable:
+        return "the last line of the event log is not a valid event"
+    if last.event is None:
+        return f"the event log is empty while the state is at revision {state.state_revision}"
+    return (
+        f"the last event has revision {last.event.state_revision} and transition "
+        f"{last.event.transition_id}; the state is at revision {state.state_revision} with "
+        f"transition {state.last_transition.id}"
+    )
+
+
+def load_for_update(paths: RuntimePaths) -> PlanState | None:
+    """Load the state for a command that changes it, first appending a missing last event.
+
+    Any other disagreement between the log and the state stops the command
+    with ``events.inconsistent`` before anything is written.
+    """
+    state = load_state(paths)
+    if state is None:
+        return None
+    last = last_event(paths.events)
+    gap = event_gap(state, last)
+    if gap == "missing":
+        append_event(
+            paths.events, event_for(state.plan_id, state.state_revision, state.last_transition)
+        )
+    elif gap == "inconsistent":
+        raise BlockedError(
+            f"{paths.relative(paths.events)} does not match {paths.relative(paths.state)}: "
+            + describe_event_gap(state, last),
+            code=EVENTS_INCONSISTENT,
+            remediation="inspect the event log and the state; Sinsekvo never rewrites either",
+        )
+    return state

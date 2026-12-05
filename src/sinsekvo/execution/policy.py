@@ -3,7 +3,9 @@
 A target's budget for a stage counts the attempts made under the current
 approval. Re-invoking Apply never resets it; a revised and re-approved plan
 is a human decision about the blocker and opens a new budget, while every
-earlier attempt stays recorded.
+earlier attempt stays recorded. An attempt closed as ``interrupted`` (its
+routing changed under it, or its outcome could not be proven) keeps its
+number but uses no budget.
 """
 
 from collections.abc import Sequence
@@ -44,10 +46,13 @@ def next_attempt_number(attempts: Sequence[Attempt], stage: str) -> int:
 
 
 def used_budget(attempts: Sequence[Attempt], stage: str, approval_digest: str) -> int:
+    """Attempts of ``stage`` under the approval; an ``interrupted`` attempt is not counted."""
     return sum(
         1
         for attempt in attempts
-        if attempt.stage == stage and attempt.approval_digest == approval_digest
+        if attempt.stage == stage
+        and attempt.approval_digest == approval_digest
+        and attempt.result != "interrupted"
     )
 
 

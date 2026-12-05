@@ -1,6 +1,7 @@
 """Driving the execution commands through the real command line."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -59,7 +60,15 @@ def approve(repo: Path, plan_id: str = PLAN_ID) -> dict[str, Any]:
 
 
 def start(repo: Path, plan_id: str = PLAN_ID, *flags: str) -> CliResult:
-    return run_cli("run", "start", plan_id, "--json", *flags, cwd=repo)
+    """Start a run owned by the test process, which stays alive throughout the test."""
+    return run_cli(
+        "run", "start", plan_id, "--json", "--owner-pid", str(os.getpid()), *flags, cwd=repo
+    )
+
+
+def start_competing(repo: Path, owner_pid: int, plan_id: str = PLAN_ID) -> CliResult:
+    """Start a run from another session, whose owner process is ``owner_pid``."""
+    return run_cli("run", "start", plan_id, "--json", "--owner-pid", str(owner_pid), cwd=repo)
 
 
 def started(repo: Path, plan_id: str = PLAN_ID, *flags: str) -> dict[str, Any]:

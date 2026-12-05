@@ -83,8 +83,10 @@ def test_state_round_trip_keeps_member_order(tmp_path: Path) -> None:
         "runs",
         "items",
         "final",
+        "archive",
     ]
     assert document["completedAt"] is None
+    assert document["archive"] is None
     assert paths.state.read_bytes() == serialize_state(state)
 
 

@@ -7,6 +7,7 @@ prove that Sinsekvo itself only reads Git and OpenSpec.
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -315,3 +316,157 @@ def test_failed_stage_starts_nothing_later(
     assert _checked(initialized_repo) == 0
     archive = initialized_repo / "openspec" / "changes" / "archive"
     assert list(archive.iterdir()) == []
+
+
+# Recovery and reporting (item 004)
+
+
+def _start_json(agent: SimulatedAgent, *flags: str) -> dict[str, Any]:
+    result = agent.start(*flags)
+    assert result.returncode == 0, result.stderr
+    return result.json()
+
+
+def test_concurrent_runs_by_owner_liveness(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    first = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(1))
+    _start_json(first)
+    second = first.new_session()
+    lock_before = lock_path(initialized_repo).read_bytes()
+
+    live = second.start()
+    assert (live.returncode, live.json()["error"]["code"]) == (5, "lock.held")
+    assert lock_path(initialized_repo).read_bytes() == lock_before
+
+    first.end_session()
+    taken = _start_json(second)
+    assert taken["interruptedRun"] == first.run_id
+    lock = json.loads(lock_path(initialized_repo).read_text())
+    lock["owner"]["pid"] = None
+    lock_path(initialized_repo).write_text(json.dumps(lock))
+    third = second.new_session()
+    ambiguous = third.start()
+    assert (ambiguous.returncode, ambiguous.json()["error"]["code"]) == (
+        5,
+        "lock.ownership_ambiguous",
+    )
+    confirmed = _start_json(third, "--take-over-lock", lock["lockId"])
+    assert confirmed["interruptedRun"] == second.run_id
+    assert third.drive().next["disposition"] == "completed"
+    _only_reads(third, fake_openspec)
+
+
+def test_interrupted_continued_completed_listed_archived(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(2))
+    _start_json(agent)
+    agent.script[("001", "archive", 1)] = "interrupt-after"
+    assert agent.drive().interrupted
+    status = agent.cli("status", "demo", "--json")
+    assert status.json()["status"] == "interrupted"
+
+    successor = agent.new_session()
+    continued = _start_json(successor)
+    assert "item.archived_unrecorded" in [r["code"] for r in continued["repairs"]]
+    assert successor.drive().next["disposition"] == "completed"
+    assert successor.release().returncode == 0
+    listed = successor.cli("list")
+    assert listed.stdout.splitlines()[1].split()[1:3] == ["\N{CHECK MARK}", "Complete"]
+    openspec_before = snapshot_tree(initialized_repo / "openspec")
+
+    archived = successor.cli("archive", "demo", "--json")
+
+    assert archived.returncode == 0, archived.stderr
+    assert snapshot_tree(initialized_repo / "openspec") == openspec_before
+    assert successor.cli("list").stdout == "No plans found.\n"
+    assert [argv[0] for argv in fake_openspec.invocations_by("agent")].count("archive") == 2
+    _only_reads(successor, fake_openspec)
+
+
+def test_final_stage_pending_after_the_last_archive(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(1))
+    _start_json(agent)
+    agent.advance_to(None, "verify")
+    assert agent.pause().returncode == 0
+    attempts = len(plan_state(initialized_repo)["items"]["001"]["attempts"])
+
+    _start_json(agent)
+    last = agent.drive()
+
+    assert last.next["disposition"] == "completed"
+    stages = [
+        step.next.get("target") for step in agent.history if step.next["disposition"] == "stage"
+    ]
+    assert set(stages[-1:]) == {"final"}
+    assert len(plan_state(initialized_repo)["items"]["001"]["attempts"]) == attempts
+
+
+def test_repeated_start_of_completed_and_archived_plans(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(1))
+    _start_json(agent)
+    assert agent.drive().next["disposition"] == "completed"
+    assert agent.release().returncode == 0
+    before = snapshot_tree(initialized_repo / "sinsekvo")
+
+    completed = [_start_json(agent) for _ in range(2)]
+
+    assert completed[0] == completed[1]
+    assert completed[0]["status"] == "completed"
+    assert snapshot_tree(initialized_repo / "sinsekvo") == before
+    assert agent.cli("archive", "demo").returncode == 0
+    archived_before = snapshot_tree(initialized_repo / "sinsekvo")
+    archived = [_start_json(agent) for _ in range(2)]
+    assert archived[0] == archived[1]
+    assert (archived[0]["status"], archived[0]["runId"]) == ("archived", None)
+    assert snapshot_tree(initialized_repo / "sinsekvo") == archived_before
+    _only_reads(agent, fake_openspec)
+
+
+def test_manual_checkmarks_are_reported_then_resolved(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(3))
+    _start_json(agent)
+    agent.advance_to("002", "explore")
+    assert agent.pause().returncode == 0
+    plan = initialized_repo / PLAN
+    original = plan.read_bytes()
+    edited = original.replace(b"- [x] Complete", b"- [ ] Complete", 1)
+    third = edited.index(b"### 003")
+    edited = edited[:third] + edited[third:].replace(b"- [ ] Complete", b"- [x] Complete", 1)
+    plan.write_bytes(edited)
+    before = snapshot_tree(initialized_repo / "sinsekvo")
+
+    status = agent.cli("status", "demo", "--json").json()
+    listed = agent.cli("list", "--json").json()["plans"][0]
+
+    assert [(f["code"], f["itemId"]) for f in status["drift"]] == [
+        ("plan.checkbox_missing", "001"),
+        ("plan.checkbox_without_completion", "003"),
+    ]
+    assert (listed["completedItems"], listed["diagnostic"]["code"]) == (
+        0,
+        "plan.checkbox_missing",
+    )
+    assert snapshot_tree(initialized_repo / "sinsekvo") == before
+
+    refused = agent.start()
+    assert (refused.returncode, refused.json()["error"]["code"]) == (
+        3,
+        "plan.checkbox_without_completion",
+    )
+    assert plan.read_bytes().count(b"- [x] Complete") == 2
+    plan.write_bytes(
+        plan.read_bytes()[:third] + plan.read_bytes()[third:].replace(b"- [x]", b"- [ ]", 1)
+    )
+    resumed = _start_json(agent)
+    assert resumed["repairs"] == []
+    assert agent.drive().next["disposition"] == "completed"
+    assert _checked(initialized_repo) == 3
+    _only_reads(agent, fake_openspec)

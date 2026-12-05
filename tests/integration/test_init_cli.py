@@ -152,7 +152,7 @@ def test_openspec_is_only_read(
 
 
 def test_undelivered_command_is_unknown(ready_repo: Path) -> None:
-    result = run_cli("list", cwd=ready_repo)
+    result = run_cli("update", cwd=ready_repo)
 
     assert result.returncode == 2
     assert "No such command" in result.stderr
@@ -165,7 +165,7 @@ def test_help_lists_exactly_the_delivered_commands(ready_repo: Path) -> None:
     registered = {
         command.callback.__name__ for command in app.registered_commands if command.callback
     }
-    assert registered == {"init", "doctor"}
+    assert registered == {"init", "doctor", "archive", "status", "list_command"}
     assert console.returncode == module.returncode == 0
     assert console.stdout == module.stdout
     assert "init" in module.stdout

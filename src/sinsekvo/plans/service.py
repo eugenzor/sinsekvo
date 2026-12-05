@@ -10,7 +10,7 @@ from sinsekvo.core.hashing import sha256_digest
 from sinsekvo.core.paths import ProjectLayout
 from sinsekvo.errors import InvalidInputError
 from sinsekvo.plans import diagnostics as codes
-from sinsekvo.plans.collisions import collision_diagnostics
+from sinsekvo.plans.collisions import CollisionCache, collision_diagnostics
 from sinsekvo.plans.diagnostics import Diagnostic, has_errors, sort_diagnostics
 from sinsekvo.plans.digest import ApprovalDigest, approval_digest
 from sinsekvo.plans.directory import (
@@ -178,6 +178,7 @@ def _validate_directory(
     *,
     openspec_dir: Path,
     owned_change_ids: frozenset[str],
+    collisions: CollisionCache | None = None,
 ) -> ValidationResult:
     usable, found = check_companions(directory)
     diagnostics = list(found)
@@ -213,6 +214,7 @@ def _validate_directory(
                     parsed.outline,
                     openspec_dir=openspec_dir,
                     owned_change_ids=owned_change_ids,
+                    cache=collisions,
                 )
             )
     elif not is_present(directory.file(PLAN_FILE)) and not legacy_json:
@@ -252,16 +254,22 @@ def validate_plan(
     *,
     openspec_dir: Path,
     owned_change_ids: frozenset[str] = frozenset(),
+    collisions: CollisionCache | None = None,
 ) -> ValidationResult:
     """Validate ``sinsekvo/plans/<plan_id>/``. Nothing is written and no program is started.
 
     ``owned_change_ids`` are the change IDs the caller knows this plan owns;
     an OpenSpec change with one of them is not a collision. A plan that has
-    never been started owns none.
+    never been started owns none. ``collisions`` shares the readings of other
+    plans across the validations of one invocation.
     """
     directory = locate_plan_directory(layout, plan_id)
     return _validate_directory(
-        layout, directory, openspec_dir=openspec_dir, owned_change_ids=owned_change_ids
+        layout,
+        directory,
+        openspec_dir=openspec_dir,
+        owned_change_ids=owned_change_ids,
+        collisions=collisions,
     )
 
 

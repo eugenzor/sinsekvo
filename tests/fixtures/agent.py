@@ -9,6 +9,14 @@ stage and attempt injects failures. The driver's own OpenSpec invocations are
 logged with ``FAKE_OPENSPEC_ACTOR=agent`` so that tests can tell them from
 Sinsekvo's, and Sinsekvo's Git invocations are logged by a wrapper on the
 search path.
+
+Each agent has a session: a sleeping child process that it names as the
+run's owner with ``--owner-pid``. Ending the session kills that process, as
+an agent session that dies abruptly would, and leaves every record behind.
+The behaviors ``interrupt-before`` and ``interrupt-after`` end the session
+after an attempt was started, before or after the worker's operation; a new
+session's agent continues from what the records show, and its workers
+continue unfinished work as real ones do.
 """
 
 import json
@@ -17,14 +25,16 @@ import shutil
 import stat
 import subprocess
 import sys
+import weakref
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
 
 from tests.fixtures.cli import CliResult, invoke_cli, run_cli
+from tests.fixtures.crash import When, run_crashing
 from tests.fixtures.evidence import check_run, evidence_document, write_evidence
 from tests.fixtures.fake import FakeOpenSpec
 
@@ -40,7 +50,10 @@ Behavior = Literal[
     "omit-criterion",
     "failing-check",
     "mismatch",
+    "interrupt-before",
+    "interrupt-after",
 ]
+INTERRUPTIONS = frozenset({"interrupt-before", "interrupt-after"})
 
 
 def configure(repo: Path, **sections: Mapping[str, Any]) -> None:
@@ -83,6 +96,16 @@ class GitLog:
         return [line.split()[0] for line in self.log.read_text().splitlines() if line.strip()]
 
 
+def _end_process(process: "subprocess.Popen[bytes]") -> None:
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=30)
+
+
+def _spawn_session() -> "subprocess.Popen[bytes]":
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+
+
 @dataclass
 class Step:
     """One stage as the driver handled it."""
@@ -90,6 +113,7 @@ class Step:
     next: dict[str, Any]
     started: CliResult | None = None
     closed: CliResult | None = None
+    interrupted: bool = False
 
     @property
     def failed(self) -> CliResult | None:
@@ -111,8 +135,38 @@ class SimulatedAgent:
     run_id: str = ""
     token: str = ""
     history: list[Step] = field(default_factory=list)
+    session: "subprocess.Popen[bytes]" = field(default_factory=_spawn_session, repr=False)
+    crash: tuple[str, str, When, int] | None = None
+
+    def __post_init__(self) -> None:
+        weakref.finalize(self, _end_process, self.session)
+
+    # Session
+
+    @property
+    def owner_pid(self) -> int:
+        return self.session.pid
+
+    @property
+    def session_alive(self) -> bool:
+        return self.session.poll() is None
+
+    def end_session(self) -> None:
+        """End the session abruptly: its process is gone, every record stays as it is."""
+        _end_process(self.session)
+
+    def new_session(self) -> "SimulatedAgent":
+        """A new agent session for the same plan; it knows no run until it starts one."""
+        script = {key: value for key, value in self.script.items() if value not in INTERRUPTIONS}
+        return replace(
+            self, script=script, run_id="", token="", history=[], session=_spawn_session()
+        )
 
     # Command line
+
+    def crash_on(self, command: str, target: str, when: When, count: int = 1) -> None:
+        """Run the next ``sinsekvo run <command>`` in a process that dies at ``target``."""
+        self.crash = (command, target, when, count)
 
     def cli(self, *args: str) -> CliResult:
         """Run Sinsekvo as the agent would; its Git calls are logged when a log is attached."""
@@ -120,12 +174,19 @@ class SimulatedAgent:
         if self.git_log is not None:
             env["PATH"] = f"{self.git_log.bin_dir}{os.pathsep}{os.environ['PATH']}"
             env["SINSEKVO_GIT_LOG"] = str(self.git_log.log)
+        if self.crash is not None and args[:2] == ("run", self.crash[0]):
+            _, target, when, count = self.crash
+            self.crash = None
+            killed = run_crashing(target, when, count, *args, cwd=self.repo, env=env)
+            return CliResult(killed.returncode, killed.stdout, killed.stderr)
         if self.in_process:
             return invoke_cli(*args, cwd=self.repo, env=env)
         return run_cli(*args, cwd=self.repo, env=env)
 
     def start(self, *flags: str) -> CliResult:
-        result = self.cli("run", "start", self.plan_id, "--json", *flags)
+        result = self.cli(
+            "run", "start", self.plan_id, "--json", "--owner-pid", str(self.owner_pid), *flags
+        )
         if result.returncode == 0:
             document = result.json()
             if document["runId"] is not None:
@@ -221,14 +282,18 @@ class SimulatedAgent:
         (change / "tasks.md").write_text(f"## 1. Item {item_id}\n\n- [ ] 1.1 Implement it\n")
 
     def _apply(self, item_id: str, change_id: str) -> None:
+        tasks = self._change_dir(change_id) / "tasks.md"
         source = self.repo / "src" / f"item_{item_id}.txt"
+        if source.exists() and "- [ ]" not in tasks.read_text():
+            return  # an earlier session finished the work
         source.parent.mkdir(exist_ok=True)
         attempts = len(list(source.parent.glob(f"item_{item_id}*.txt")))
         source.write_text(f"Implementation of item {item_id}, pass {attempts + 1}.\n")
-        tasks = self._change_dir(change_id) / "tasks.md"
         tasks.write_text(tasks.read_text().replace("- [ ]", "- [x]"))
 
     def _archive(self, change_id: str) -> None:
+        if not self._change_dir(change_id).exists():
+            return  # an earlier session archived the change
         archived = self.openspec("archive", change_id, "--yes")
         assert archived.returncode == 0, archived.stderr
 
@@ -341,8 +406,12 @@ class SimulatedAgent:
         context = self.context(item_id)
         behavior = self.behavior(item_id, stage, context["attempt"])
         outcome = {"fail": "failed", "block": "blocked"}.get(behavior, "passed")
+        if behavior == "interrupt-before":
+            return self._interrupt(step)
         if outcome == "passed":
             self._do_work(context, behavior)
+        if behavior == "interrupt-after":
+            return self._interrupt(step)
             if stage == "verify":
                 context = {**context, "fingerprint": self.context(item_id)["fingerprint"]}
         document = self._evidence(context, behavior, outcome)
@@ -361,11 +430,16 @@ class SimulatedAgent:
         )
         return step
 
+    def _interrupt(self, step: Step) -> Step:
+        self.end_session()
+        step.interrupted = True
+        return step
+
     def drive(self, limit: int = 200) -> Step:
-        """Step until a disposition is not a stage or a command refuses; return that step."""
+        """Step until a disposition is not a stage, a command refuses or the session ends."""
         for _ in range(limit):
             step = self.step()
-            if step.next["disposition"] != "stage" or step.failed is not None:
+            if step.next["disposition"] != "stage" or step.failed is not None or step.interrupted:
                 return step
         raise AssertionError(f"no terminal disposition within {limit} steps")
 

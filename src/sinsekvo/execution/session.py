@@ -1,10 +1,12 @@
 """Runs: start or continue, heartbeat, pause and release.
 
-``run start`` never resets progress. It runs the doctor checks for
-execution before it locks anything, then takes the run lock, checks the
-approval, applies the dirty-worktree rule on the first start, resumes
-blocked targets whose budget allows, and records the run with a snapshot of
-the routing and configuration it starts under.
+``run start`` never resets progress. A completed or archived plan answers
+from its records. Otherwise it runs the doctor checks for execution before it
+locks anything, then takes the run lock (taking over an abandoned one),
+reconciles and repairs the plan, checks the approval and the provenance,
+applies the dirty-worktree rule on the first start, resumes blocked targets
+whose budget allows, and records the run with a snapshot of the routing,
+configuration and managed assets it starts under.
 """
 
 from dataclasses import dataclass, field, replace
@@ -12,31 +14,37 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from sinsekvo.agents.router import resolve_routes
 from sinsekvo.core.clock import format_timestamp
+from sinsekvo.core.hashing import DIGEST_PREFIX
 from sinsekvo.diagnostics.checks import run_doctor
 from sinsekvo.diagnostics.registry import Finding
 from sinsekvo.errors import (
     BlockedError,
     IncompatibleEnvironmentError,
+    InvalidInputError,
     LockConflictError,
 )
-from sinsekvo.execution.approval import (
-    RUN_INTERRUPTED,
-    approval_mismatch,
-    invalidate,
-    never_approved,
-)
+from sinsekvo.execution.approval import approval_mismatch, never_approved
 from sinsekvo.execution.plan_access import Workspace, check_approval, validate_with_state
-from sinsekvo.execution.policy import is_resumable
+from sinsekvo.execution.plan_archive import archive_repair
+from sinsekvo.execution.policy import is_resumable, open_attempt
+from sinsekvo.execution.provenance import (
+    ProvenanceSnapshot,
+    current_routing,
+    current_snapshot,
+    snapshot_differences,
+    snapshot_of,
+)
 from sinsekvo.execution.worktree import uncommitted_changes
 from sinsekvo.persistence.events import new_transition
+from sinsekvo.persistence.liveness import process_exists
 from sinsekvo.persistence.lock import (
     LOCK_NOT_OWNER,
     LockRecord,
-    acquire,
+    acquire_or_take_over,
     heartbeat,
     new_run_credentials,
+    plan_mutex,
     release,
     state_mutex,
     verify_run_owner,
@@ -46,19 +54,25 @@ from sinsekvo.persistence.state import (
     Baseline,
     BaselineEntry,
     BaselineSource,
+    FinalState,
+    ItemState,
     PlanState,
-    Route,
     RunRecord,
-    StageName,
     end_active_run,
-    load_state,
+    load_for_update,
     next_state,
     persist,
 )
+from sinsekvo.reconcile import findings as codes
+from sinsekvo.reconcile.engine import Report, reconcile
+from sinsekvo.reconcile.findings import Finding as ReconcileFinding
+from sinsekvo.reconcile.observe import Observation, observe
+from sinsekvo.reconcile.repairs import apply_repairs
 
 PREFLIGHT_FAILED = "preflight.failed"
 WORKTREE_DIRTY = "worktree.dirty"
 RUN_BLOCKED = "run.blocked"
+OWNER_PID_NOT_FOUND = "owner.pid_not_found"
 FINAL_TARGET = "final"
 
 
@@ -78,19 +92,25 @@ class PreflightFailedError(IncompatibleEnvironmentError):
 
 @dataclass(frozen=True)
 class StartResult:
-    """What ``run start`` reports. A completed plan has no run."""
+    """What ``run start`` reports. A completed or archived plan has no run."""
 
     plan_id: str
     status: str
-    state_revision: int
+    state_revision: int | None
     resumed: bool
     run_id: str | None = None
     run_token: str | None = None
     config_digest: str | None = None
+    provenance_digest: str | None = None
+    acknowledged_provenance: str | None = None
     routing: dict[str, Any] | None = None
     baseline: dict[str, Any] | None = None
     completed_at: str | None = None
+    archive_path: str | None = None
     resumed_targets: list[str] = field(default_factory=list)
+    repairs: list[dict[str, Any]] = field(default_factory=list)
+    interrupted_run: str | None = None
+    lock_taken_over: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -100,32 +120,61 @@ class StartResult:
             "stateRevision": self.state_revision,
             "status": self.status,
             "configDigest": self.config_digest,
+            "provenanceDigest": self.provenance_digest,
+            "acknowledgedProvenance": self.acknowledged_provenance,
             "routing": self.routing,
             "baseline": self.baseline,
             "resumed": self.resumed,
             "resumedTargets": self.resumed_targets,
+            "repairs": self.repairs,
+            "interruptedRun": self.interrupted_run,
+            "lockTakenOver": self.lock_taken_over,
             "completedAt": self.completed_at,
+            "archivePath": self.archive_path,
         }
 
     def to_text(self) -> list[str]:
         if self.run_id is None:
+            if self.status == "archived":
+                return [f"Plan {self.plan_id} is archived at {self.archive_path}"]
             return [f"Plan {self.plan_id} was completed at {self.completed_at}"]
         verb = "Continued" if self.resumed else "Started"
-        return [
+        lines = [
             f"{verb} run {self.run_id} of plan {self.plan_id} at state revision "
             f"{self.state_revision}",
             f"Run token: {self.run_token}",
         ]
+        if self.lock_taken_over is not None:
+            lines.append(f"Took over the abandoned lock {self.lock_taken_over['lockId']}")
+        if self.interrupted_run is not None:
+            lines.append(f"Ended interrupted run {self.interrupted_run}")
+        lines += [f"Repaired [{repair['code']}]: {repair['message']}" for repair in self.repairs]
+        return lines
 
 
-def _completed(state: PlanState) -> StartResult:
-    return StartResult(
-        plan_id=state.plan_id,
-        status=state.status,
-        state_revision=state.state_revision,
-        resumed=False,
-        completed_at=state.completed_at,
-    )
+class RepairBlockedError(BlockedError):
+    """Reconciliation found differences that need a human; each finding is reported."""
+
+    def __init__(self, findings: list[ReconcileFinding]) -> None:
+        first = findings[0]
+        super().__init__(
+            f"reconciliation found {len(findings)} problem(s) that need a human: "
+            + "; ".join(finding.to_text() for finding in findings),
+            code=first.code,
+            remediation=first.remediation,
+        )
+        self.findings = findings
+
+
+def require_owner_process(owner_pid: int | None) -> None:
+    """The named owner process of a run must exist when the run starts."""
+    if owner_pid is not None and not process_exists(owner_pid):
+        raise InvalidInputError(
+            f"--owner-pid {owner_pid} names no running process",
+            code=OWNER_PID_NOT_FOUND,
+            remediation="name the long-lived process that drives the run, such as the agent "
+            "session, or omit the option",
+        )
 
 
 def _has_progress(state: PlanState) -> bool:
@@ -194,11 +243,61 @@ def _resume_blocked(state: PlanState, max_attempts: int) -> list[str]:
     return [name for name, _ in targets]
 
 
-def _routing(workspace: Workspace) -> dict[StageName, Route]:
-    return {
-        stage.value: Route(worker=route.worker, model=route.model, effort=route.effort)
-        for stage, route in resolve_routes(workspace.loaded).items()
+# Repairs that may finish the bookkeeping of a completed or archived plan.
+_TERMINAL_REPAIRS = frozenset(
+    {
+        codes.EVENTS_MISSING,
+        codes.CHECKBOX_MISSING,
+        codes.COMPLETION_RECORD_MISSING,
+        codes.ARCHIVE_PENDING,
+        codes.ARCHIVE_POLICY_PENDING,
     }
+)
+
+
+def _terminal_result(report: Report) -> StartResult:
+    state = report.state
+    archived = report.status == "archived" or (state is not None and state.status == "archived")
+    return StartResult(
+        plan_id=report.plan_id,
+        status="archived" if archived else "completed",
+        state_revision=None if state is None else state.state_revision,
+        resumed=False,
+        completed_at=state.completed_at if state is not None else report.completed_at,
+        archive_path=report.archive_path if archived else None,
+    )
+
+
+def _is_terminal(observation: Observation) -> bool:
+    state = observation.state
+    return observation.plan_dir is None or (
+        state is not None and state.status in ("completed", "archived")
+    )
+
+
+def _terminal(workspace: Workspace, observation: Observation, at: datetime) -> StartResult | None:
+    """The existing result of a completed or archived plan, from its records alone.
+
+    A lock is taken only when a crash left bookkeeping pending; nothing else
+    is written, so no timestamp moves.
+    """
+    if not _is_terminal(observation):
+        return None
+    report = reconcile(observation, "light")
+    if any(f.code in _TERMINAL_REPAIRS and f.action == "repair" for f in report.findings):
+        plan_id = observation.plan_id
+        acquired = acquire_or_take_over(
+            workspace.layout, kind="command", plan_id=plan_id, command="run start", at=at
+        )
+        try:
+            with plan_mutex(workspace.runtime(plan_id)):
+                apply_repairs(
+                    workspace, plan_id, acquired.record, at, archive_repair=archive_repair
+                )
+        finally:
+            release(workspace.layout, acquired.record)
+        report = reconcile(observe(workspace, plan_id), "light")
+    return _terminal_result(report)
 
 
 def start_run(
@@ -209,19 +308,31 @@ def start_run(
     start: Path,
     home: Path,
     at: datetime,
+    owner_pid: int | None = None,
+    take_over_lock: str | None = None,
+    acknowledge_provenance: str | None = None,
 ) -> StartResult:
-    """Start a run of an approved plan, or continue it; never reset anything."""
+    """Start a run of an approved plan, or continue it; never reset anything.
+
+    A completed or archived plan answers from its records before preflight.
+    Otherwise the run lock is acquired (an abandoned one taken over), the plan
+    reconciled and repaired, and only then the run recorded.
+    """
     paths = workspace.runtime(plan_id)
+    require_owner_process(owner_pid)
+    observation = observe(workspace, plan_id)
+    if observation.state_error is not None:
+        raise observation.state_error
+    terminal = _terminal(workspace, observation, at)
+    if terminal is not None:
+        return terminal
     report = run_doctor(start, home, purpose="execution")
     if report.blocking:
         raise PreflightFailedError(report.blocking)
-    existing = load_state(paths)
-    if existing is None:
+    if observation.state is None and not observation.runtime_traces:
         raise never_approved(plan_id)
-    if existing.status == "completed":
-        return _completed(existing)
     credentials = new_run_credentials()
-    lock = acquire(
+    acquired = acquire_or_take_over(
         workspace.layout,
         kind="run",
         plan_id=plan_id,
@@ -229,9 +340,15 @@ def start_run(
         at=at,
         run_id=credentials.run_id,
         token=credentials.token,
+        owner_pid=owner_pid,
+        take_over_lock=take_over_lock,
     )
+    lock = acquired.record
     try:
-        result = _start_locked(workspace, paths, lock, approve_baseline, at)
+        with plan_mutex(paths):
+            result = _start_locked(
+                workspace, paths, lock, approve_baseline, acknowledge_provenance, at
+            )
     except BaseException:
         # Releasing checks the lock ID, so a lock invalidation already removed stays removed.
         release(workspace.layout, lock)
@@ -239,7 +356,64 @@ def start_run(
     if result.run_id is None:
         release(workspace.layout, lock)
         return result
-    return replace(result, run_token=credentials.token)
+    replaced = acquired.replaced
+    taken_over = (
+        None
+        if replaced is None
+        else {
+            "lockId": replaced.lock_id,
+            "kind": replaced.kind,
+            "planId": replaced.plan_id,
+            "runId": replaced.run_id,
+        }
+    )
+    return replace(result, run_token=credentials.token, lock_taken_over=taken_over)
+
+
+def _acknowledged(
+    state: PlanState, current: ProvenanceSnapshot, acknowledgement: str | None
+) -> str | None:
+    """The previous provenance digest when its change was acknowledged; refuse it otherwise."""
+    if not state.runs:
+        return None
+    previous = snapshot_of(state.runs[-1])
+    differences = snapshot_differences(previous, current)
+    if not differences:
+        return None
+    digest = current.digest()
+    given = (
+        None
+        if acknowledgement is None
+        else DIGEST_PREFIX + acknowledgement.removeprefix(DIGEST_PREFIX)
+    )
+    if given != digest:
+        raise BlockedError(
+            "the routing, configuration or managed assets changed since run "
+            f"{state.runs[-1].run_id}: "
+            + "; ".join(differences)
+            + f"; current provenance digest {digest}",
+            code=codes.PROVENANCE_CHANGED,
+            remediation=(
+                f"review the change, then start again with `--acknowledge-provenance {digest}`; "
+                "earlier provenance is never rewritten"
+            ),
+        )
+    return previous.digest()
+
+
+def _interrupt_open_attempts(state: PlanState, stamp: str) -> list[str]:
+    """Close every open attempt as ``interrupted``: it was requested under the old routing."""
+    closed = []
+    targets: list[tuple[str, ItemState | FinalState]] = list(state.items.items())
+    targets.append((FINAL_TARGET, state.final))
+    for name, target in targets:
+        attempt = open_attempt(target.attempts)
+        if attempt is not None:
+            attempt.result = "interrupted"
+            attempt.reason = codes.PROVENANCE_CHANGED
+            attempt.finished_at = stamp
+            closed.append(f"{name} {attempt.stage} {attempt.number}")
+    return closed
 
 
 def _start_locked(
@@ -247,26 +421,24 @@ def _start_locked(
     paths: RuntimePaths,
     lock: LockRecord,
     approve_baseline: bool,
+    acknowledgement: str | None,
     at: datetime,
 ) -> StartResult:
-    state = load_state(paths)
+    outcome = apply_repairs(workspace, paths.plan_id, lock, at, archive_repair=archive_repair)
+    state = load_for_update(paths)
     if state is None:
+        if outcome.report.blocking:
+            raise RepairBlockedError(outcome.report.blocking)
         raise never_approved(paths.plan_id)
-    if state.status == "completed":
-        return _completed(state)
-    if state.run is not None:
-        raise BlockedError(
-            f"run {state.run.run_id} is recorded as active but holds no lock; ownership is "
-            "ambiguous",
-            code=RUN_INTERRUPTED,
-            remediation="the interrupted run must be reconciled before execution continues",
-        )
+    if state.status in ("completed", "archived"):
+        return _terminal_result(reconcile(observe(workspace, paths.plan_id), "light"))
     valid = validate_with_state(workspace, paths.plan_id, state)
-    approval = check_approval(state, valid.digest)
-    if approval == "missing":
+    if outcome.report.blocking:
+        raise RepairBlockedError(outcome.report.blocking)
+    if check_approval(state, valid.digest) != "matches":
         raise approval_mismatch(None, valid.digest.value)
-    if approval == "differs":
-        invalidate(paths, state, valid.digest, at, lock)
+    snapshot = current_snapshot(workspace.layout, workspace.loaded)
+    acknowledged = _acknowledged(state, snapshot, acknowledgement)
     stamp = format_timestamp(at)
     baseline = (
         _baseline(workspace, paths.plan_id, approve_baseline, stamp)
@@ -277,7 +449,7 @@ def _start_locked(
     resumed_targets = _resume_blocked(
         state, workspace.loaded.config.execution.max_attempts_per_stage
     )
-    routing = _routing(workspace)
+    routing = current_routing(workspace.loaded)
     record = RunRecord(
         run_id=lock.run_id or "",
         started_at=stamp,
@@ -285,6 +457,8 @@ def _start_locked(
         end_reason=None,
         config_digest=workspace.loaded.digest,
         routing=routing,
+        assets_digest=snapshot.assets_digest,
+        acknowledged_provenance=acknowledged,
     )
     routing_json: dict[str, Any] = {
         stage: route.model_dump(mode="json") for stage, route in routing.items()
@@ -300,11 +474,18 @@ def _start_locked(
             data={
                 "routing": routing_json,
                 "configDigest": record.config_digest,
+                "assetsDigest": record.assets_digest,
+                "provenanceDigest": snapshot.digest(),
+                "acknowledgedProvenance": acknowledged,
                 "baseline": baseline_json,
                 "resumedTargets": resumed_targets,
             },
         ),
     )
+    if acknowledged is not None:
+        updated.last_transition.data["interruptedAttempts"] = _interrupt_open_attempts(
+            updated, stamp
+        )
     if baseline is not None:
         updated.baseline = baseline
     updated.run = record
@@ -312,6 +493,8 @@ def _start_locked(
     updated.status = "running"
     persist(paths, updated)
     current = updated.baseline
+    interrupted = any(repair.code == codes.RUN_INTERRUPTED for repair in outcome.repairs)
+    ended = state.runs[-1].run_id if interrupted and state.runs else None
     return StartResult(
         plan_id=paths.plan_id,
         status=updated.status,
@@ -319,9 +502,13 @@ def _start_locked(
         resumed=resumed,
         run_id=record.run_id,
         config_digest=record.config_digest,
+        provenance_digest=snapshot.digest(),
+        acknowledged_provenance=acknowledged,
         routing=routing_json,
         baseline=None if current is None else current.model_dump(mode="json", by_alias=True),
         resumed_targets=resumed_targets,
+        repairs=[repair.to_json() for repair in outcome.repairs],
+        interrupted_run=ended,
     )
 
 
@@ -368,7 +555,7 @@ def end_run(
     verify_run_owner(workspace.layout, plan_id=plan_id, run_id=run_id, token=token)
     with state_mutex(paths.mutex):
         lock = verify_run_owner(workspace.layout, plan_id=plan_id, run_id=run_id, token=token)
-        state = load_state(paths)
+        state = load_for_update(paths)
         if state is None or state.run is None or state.run.run_id != run_id:
             raise LockConflictError(
                 f"the state of plan `{plan_id}` does not record run {run_id} as active",

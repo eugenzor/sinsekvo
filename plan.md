@@ -182,7 +182,7 @@ Operating rules (they apply to every stage of this item):
 
 ### 004 — Reconciliation, recovery, status, listing and initiative archive
 
-- [ ] Complete
+- [x] Complete
 - Change ID: sv-sinsekvo-mvp-004-recovery-and-reporting
 - Depends on: 002, 003
 
