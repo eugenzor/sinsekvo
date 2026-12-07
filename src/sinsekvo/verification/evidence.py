@@ -172,6 +172,32 @@ def _contained_path(paths: RuntimePaths, argument: str) -> tuple[Path, str]:
     return resolved, f"{paths.relative(paths.evidence_dir)}/{inside}"
 
 
+def parse_evidence(raw: bytes, label: str) -> Evidence:
+    """Validate the bytes of one evidence document; ``label`` names it in the error.
+
+    This is the whole schema: one JSON object, the schema version, the kind
+    and the model of that kind. Whoever needs to know whether a document is
+    evidence, including the examples in the bundled skills, asks here.
+    """
+    try:
+        document = json.loads(raw)
+    except (ValueError, RecursionError) as error:
+        raise _invalid(label, f"it is not JSON ({error})") from error
+    if not isinstance(document, dict):
+        raise _invalid(label, "it must be one JSON object")
+    version = document.get("schemaVersion")
+    if type(version) is not int or version != EVIDENCE_SCHEMA_VERSION:
+        raise _invalid(label, f"schemaVersion must be {EVIDENCE_SCHEMA_VERSION}")
+    kind = document.get("kind")
+    model = _MODELS.get(kind) if isinstance(kind, str) else None
+    if model is None:
+        raise _invalid(label, f"kind {kind!r} is not one of {', '.join(_MODELS)}")
+    try:
+        return model.model_validate_json(raw)
+    except ValidationError as error:
+        raise _invalid(label, describe_validation_error(error)) from error
+
+
 def load_evidence(paths: RuntimePaths, argument: str) -> AcceptedEvidence:
     """Read and validate the evidence file named by ``argument``. The file is never changed."""
     resolved, relative = _contained_path(paths, argument)
@@ -180,23 +206,7 @@ def load_evidence(paths: RuntimePaths, argument: str) -> AcceptedEvidence:
     if resolved.stat().st_size > MAX_EVIDENCE_BYTES:
         raise _invalid(relative, f"it is larger than {MAX_EVIDENCE_BYTES} bytes")
     raw = resolved.read_bytes()
-    try:
-        document = json.loads(raw)
-    except (ValueError, RecursionError) as error:
-        raise _invalid(relative, f"it is not JSON ({error})") from error
-    if not isinstance(document, dict):
-        raise _invalid(relative, "it must be one JSON object")
-    version = document.get("schemaVersion")
-    if type(version) is not int or version != EVIDENCE_SCHEMA_VERSION:
-        raise _invalid(relative, f"schemaVersion must be {EVIDENCE_SCHEMA_VERSION}")
-    kind = document.get("kind")
-    model = _MODELS.get(kind) if isinstance(kind, str) else None
-    if model is None:
-        raise _invalid(relative, f"kind {kind!r} is not one of {', '.join(_MODELS)}")
-    try:
-        parsed = model.model_validate_json(raw)
-    except ValidationError as error:
-        raise _invalid(relative, describe_validation_error(error)) from error
+    parsed = parse_evidence(raw, relative)
     return AcceptedEvidence(parsed, EvidenceRef(path=relative, digest=sha256_digest(raw)))
 
 

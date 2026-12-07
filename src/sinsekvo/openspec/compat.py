@@ -46,7 +46,7 @@ class Compatibility(StrEnum):
 
 MINIMUM_VERSION = Version(2, 2, 0)
 UPPER_BOUND_EXCLUSIVE = Version(3, 0, 0)
-TESTED_RELEASES: tuple[Version, ...] = (Version(2, 2, 0),)
+TESTED_RELEASES: tuple[Version, ...] = (Version(2, 2, 0), Version(2, 3, 0))
 SUPPORTED_RANGE = f">={MINIMUM_VERSION}, <{UPPER_BOUND_EXCLUSIVE}"
 
 

@@ -278,7 +278,7 @@ def test_untested_openspec_release_is_a_warning(
 
     assert (result.openspec_version, result.openspec_compatibility) == ("2.5.0", "untested")
     assert result.warnings == (
-        "OpenSpec 2.5.0 has not been tested with this Sinsekvo release (tested: 2.2.0)",
+        "OpenSpec 2.5.0 has not been tested with this Sinsekvo release (tested: 2.2.0, 2.3.0)",
     )
 
 

@@ -290,12 +290,16 @@ def record_activity(
     activity: Activity,
     *,
     openspec_dir: Path,
+    owned_change_ids: frozenset[str] = frozenset(),
     at: datetime | None = None,
 ) -> RecordResult:
     """Record exploration or proposal activity in ``metadata.json``.
 
     The file is written only when the recorded content changed, so a repeated
     call moves no timestamp. ``at`` defaults to the current time.
+    ``owned_change_ids`` are the changes the plan owns, as for
+    :func:`validate_plan`: a revised plan whose items already have their
+    changes is as valid as it was before they existed.
     """
     directory = locate_plan_directory(layout, plan_id)
     _require_companion(directory, METADATA_FILE)
@@ -318,7 +322,7 @@ def record_activity(
         )
     else:
         result = _validate_directory(
-            layout, directory, openspec_dir=openspec_dir, owned_change_ids=frozenset()
+            layout, directory, openspec_dir=openspec_dir, owned_change_ids=owned_change_ids
         )
         if result.document is None or result.digest is None:
             raise PlanInvalidError(result)

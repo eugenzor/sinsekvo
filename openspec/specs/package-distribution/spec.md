@@ -61,3 +61,11 @@ The built wheel and source distribution SHALL contain every bundled resource fil
 #### Scenario: Source distribution contains the bundle
 - **WHEN** the project is built and the source distribution contents are listed
 - **THEN** the archive contains the bundle index and every file it lists
+
+#### Scenario: Wheel contains the skills and command wrappers
+- **WHEN** the project is built and the wheel contents are listed
+- **THEN** the wheel contains `sinsekvo/resources/skills/<name>/SKILL.md` for each of the six skills and `sinsekvo/resources/templates/commands/<workflow>.md` for each of the five command wrappers, with the bytes of the source tree
+
+#### Scenario: Installed wheel provides the skills
+- **WHEN** the wheel is installed into an environment outside the source tree and the bundle is loaded there
+- **THEN** it lists the six skills and the five command wrappers

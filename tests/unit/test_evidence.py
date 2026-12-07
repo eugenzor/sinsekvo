@@ -13,6 +13,7 @@ from sinsekvo.verification.evidence import (
     VerificationEvidence,
     current_digest,
     load_evidence,
+    parse_evidence,
     require_match,
 )
 from tests.fixtures.evidence import check_run, criteria_met, evidence_document, write_evidence
@@ -277,3 +278,68 @@ def test_edited_evidence_changes_its_digest(paths: RuntimePaths) -> None:
     assert current_digest(paths, accepted.ref) != accepted.ref.digest
     (paths.layout.root / accepted.ref.path).unlink()
     assert current_digest(paths, accepted.ref) is None
+
+
+# parse_evidence: the schema alone, without a file.
+
+
+def _document(stage: str, **members: Any) -> dict[str, Any]:
+    if stage == "verify":
+        return _verification(**members)
+    document = evidence_document(plan_id="demo", item_id="001", stage=stage, attempt=1)
+    document.update(members)
+    return document
+
+
+@pytest.mark.parametrize(
+    ("stage", "kind"),
+    [
+        ("explore", "exploration"),
+        ("propose", "proposal"),
+        ("apply", "implementation"),
+        ("verify", "verification"),
+        ("archive", "archive"),
+    ],
+)
+def test_parse_evidence_accepts_each_kind(stage: str, kind: str) -> None:
+    parsed = parse_evidence(json.dumps(_document(stage)).encode(), "example")
+
+    assert parsed.kind == kind
+    assert parsed.stage == stage
+
+
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [
+        ({"schemaVersion": 2}, "schemaVersion must be 1"),
+        ({"schemaVersion": "1"}, "schemaVersion must be 1"),
+        ({"kind": "deployment"}, "kind 'deployment' is not one of"),
+        ({"kind": None}, "kind None is not one of"),
+    ],
+)
+def test_parse_evidence_rejects_version_and_kind(change: dict[str, Any], fragment: str) -> None:
+    with pytest.raises(InvalidInputError) as caught:
+        parse_evidence(json.dumps(_document("apply", **change)).encode(), "skill example 3")
+
+    assert caught.value.code == "evidence.invalid"
+    assert "skill example 3" in caught.value.message
+    assert fragment in caught.value.message
+
+
+@pytest.mark.parametrize("member", ["summary", "recordedAt", "findings", "attempt"])
+def test_parse_evidence_rejects_a_missing_member(member: str) -> None:
+    document = _document("propose")
+    del document[member]
+
+    with pytest.raises(InvalidInputError) as caught:
+        parse_evidence(json.dumps(document).encode(), "example")
+
+    assert caught.value.code == "evidence.invalid"
+    assert member in caught.value.message
+
+
+def test_parse_evidence_rejects_what_is_not_one_object() -> None:
+    for raw in (b"[]", b"{", b'"text"'):
+        with pytest.raises(InvalidInputError) as caught:
+            parse_evidence(raw, "example")
+        assert caught.value.code == "evidence.invalid"

@@ -2,9 +2,11 @@
 
 from pathlib import Path
 
+from tests.fixtures.bundle_rules import SKILLS
 from tests.fixtures.cli import run_cli
 from tests.fixtures.engine import approve, commit_all, start, write_demo_plan
 from tests.fixtures.fake import FakeOpenSpec
+from tests.fixtures.release import claude_code_paths
 from tests.fixtures.repos import install_required_skills, snapshot_tree
 from tests.fixtures.snapshots import tree_snapshot
 
@@ -30,7 +32,13 @@ def test_installer_lifecycle(
     summary = init.json()
     assert summary["adapters"] == ["claude-code"]
     assert summary["manifestPath"] == "sinsekvo/.installation.json"
-    assert sorted(asset["path"].split("/")[-1] for asset in summary["assets"]) == DEFINITIONS
+    assert sorted(asset["path"] for asset in summary["assets"]) == claude_code_paths()
+    assert (
+        sorted(
+            asset["path"].split("/")[-1] for asset in summary["assets"] if asset["kind"] == "agent"
+        )
+        == DEFINITIONS
+    )
     assert {asset["action"] for asset in summary["assets"]} == {"install"}
     assert summary["nextSteps"] == ["sinsekvo doctor"]
     assert [advice["adapter"] for advice in summary["sessionRestart"]] == ["claude-code"]
@@ -81,7 +89,13 @@ def test_installer_lifecycle(
     assert started.returncode == 0, started.stderr
     assert started.json()["routing"]["apply"]["effort"] == "high"
 
-    assert snapshot_tree(openspec_repo / ".claude" / "skills") == openspec_skills
+    skills = snapshot_tree(openspec_repo / ".claude" / "skills")
+    assert {key: value for key, value in skills.items() if not key.startswith("sinsekvo-")} == (
+        openspec_skills
+    )
+    assert sorted(key for key in skills if key.startswith("sinsekvo-") and "/" not in key) == (
+        sorted(SKILLS)
+    )
     assert snapshot_tree(openspec_repo / "openspec") == openspec_root
     assert snapshot_tree(home_dir) == home
     assert fake_openspec.only_read_commands_were_used()

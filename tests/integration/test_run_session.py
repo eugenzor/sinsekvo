@@ -78,7 +78,14 @@ def test_first_start(initialized_repo: Path) -> None:
         None,
         None,
     )
-    assert document["skillVersions"] == {}
+    assert document["skillVersions"] == {
+        "sinsekvo-apply": "1",
+        "sinsekvo-archive": "1",
+        "sinsekvo-explore": "1",
+        "sinsekvo-propose": "1",
+        "sinsekvo-status": "1",
+        "sinsekvo-verify": "1",
+    }
     assert document["provenanceDigest"].startswith("sha256:")
     assert (document["status"], document["resumed"], document["stateRevision"]) == (
         "running",
@@ -645,3 +652,38 @@ def test_unsupported_state_version_through_commands(
         assert result.returncode == 2
         assert result.json()["error"]["code"] == "state.unsupported_schema_version"
     assert path.read_bytes() == before
+
+
+def test_status_tells_a_withdrawn_approval_from_a_plan_never_approved(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """The approval rule of the apply skill rests on this: `persisted` is null only before."""
+    agent = prepare(initialized_repo, fake_openspec, chained_items(2))
+    approved = run_cli("status", "demo", "--json", cwd=initialized_repo).json()
+    agent.advance_to("001", "apply")
+    assert agent.pause().returncode == 0
+    plan = initialized_repo / "sinsekvo" / "plans" / "demo" / "plan.md"
+    plan.write_bytes(plan.read_bytes().replace(b"Implement step 2.", b"Implement step two."))
+    assert agent.start().returncode == 6
+
+    withdrawn = run_cli("status", "demo", "--json", cwd=initialized_repo).json()
+
+    assert approved["approvedDigest"] == approved["currentDigest"]
+    assert approved["persisted"] is not None
+    assert (withdrawn["status"], withdrawn["approvedDigest"]) == ("proposed", None)
+    assert withdrawn["persisted"] is not None
+    assert withdrawn["persisted"]["items"][0]["attempts"]
+    assert withdrawn["currentDigest"] != approved["currentDigest"]
+
+
+def test_status_of_a_plan_never_approved_has_no_persisted_state(initialized_repo: Path) -> None:
+    write_demo_plan(initialized_repo, chained_items(2))
+
+    status = run_cli("status", "demo", "--json", cwd=initialized_repo).json()
+
+    assert (status["status"], status["approvedDigest"], status["persisted"]) == (
+        "proposed",
+        None,
+        None,
+    )
+    assert status["currentDigest"].startswith("sha256:")

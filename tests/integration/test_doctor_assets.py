@@ -17,6 +17,7 @@ from tests.fixtures.cli import invoke_cli, run_cli
 from tests.fixtures.config_edit import synchronize
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.host import host_environment, write_settings
+from tests.fixtures.release import claude_code_assets
 from tests.fixtures.repos import install_required_skills
 from tests.fixtures.snapshots import tree_snapshot
 
@@ -426,16 +427,30 @@ def test_asset_facts(initialized_repo: Path, home_dir: Path) -> None:
     stored = load_manifest(layout)
     assert stored is not None
     assert assets["configDigest"] == stored.manifest.config_digest
-    assert len(assets["files"]) == 5
+    assert [
+        {name: file[name] for name in ("kind", "name", "path")} for file in assets["files"]
+    ] == [
+        {name: asset[name] for name in ("kind", "name", "path")} for asset in claude_code_assets()
+    ]
     assert assets["files"][0] == {
+        "adapter": "claude-code",
+        "kind": "skill",
+        "name": "sinsekvo-explore",
+        "path": ".claude/skills/sinsekvo-explore/SKILL.md",
+        "state": "current",
+        "action": None,
+        "installedVersion": "1",
+        "bundledVersion": "1",
+    }
+    assert assets["files"][11] == {
         "adapter": "claude-code",
         "kind": "agent",
         "name": "sinsekvo-openspec-explore",
         "path": ".claude/agents/sinsekvo-openspec-explore.md",
         "state": "current",
         "action": None,
-        "installedVersion": "1",
-        "bundledVersion": "1",
+        "installedVersion": "2",
+        "bundledVersion": "2",
     }
     loaded = load_config(layout.config_path, root=initialized_repo)
     plan = plan_sync(initialized_repo, packaged_bundle(), loaded, ["claude-code"], stored)

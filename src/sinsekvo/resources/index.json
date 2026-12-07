@@ -1,37 +1,106 @@
 {
   "schemaVersion": 1,
-  "skills": [],
+  "skills": [
+    {
+      "name": "sinsekvo-explore",
+      "version": "1",
+      "files": [
+        "SKILL.md"
+      ]
+    },
+    {
+      "name": "sinsekvo-propose",
+      "version": "1",
+      "files": [
+        "SKILL.md"
+      ]
+    },
+    {
+      "name": "sinsekvo-apply",
+      "version": "1",
+      "files": [
+        "SKILL.md"
+      ]
+    },
+    {
+      "name": "sinsekvo-verify",
+      "version": "1",
+      "files": [
+        "SKILL.md"
+      ]
+    },
+    {
+      "name": "sinsekvo-status",
+      "version": "1",
+      "files": [
+        "SKILL.md"
+      ]
+    },
+    {
+      "name": "sinsekvo-archive",
+      "version": "1",
+      "files": [
+        "SKILL.md"
+      ]
+    }
+  ],
   "agents": [
     {
       "name": "sinsekvo-openspec-explore",
       "stage": "explore",
-      "version": "1",
+      "version": "2",
       "template": "templates/agents/sinsekvo-openspec-explore.md"
     },
     {
       "name": "sinsekvo-openspec-propose",
       "stage": "propose",
-      "version": "1",
+      "version": "2",
       "template": "templates/agents/sinsekvo-openspec-propose.md"
     },
     {
       "name": "sinsekvo-openspec-apply",
       "stage": "apply",
-      "version": "1",
+      "version": "2",
       "template": "templates/agents/sinsekvo-openspec-apply.md"
     },
     {
       "name": "sinsekvo-verify",
       "stage": "verify",
-      "version": "1",
+      "version": "2",
       "template": "templates/agents/sinsekvo-verify.md"
     },
     {
       "name": "sinsekvo-openspec-archive",
       "stage": "archive",
-      "version": "1",
+      "version": "2",
       "template": "templates/agents/sinsekvo-openspec-archive.md"
     }
   ],
-  "commands": []
+  "commands": [
+    {
+      "workflow": "explore",
+      "version": "1",
+      "template": "templates/commands/explore.md"
+    },
+    {
+      "workflow": "propose",
+      "version": "1",
+      "template": "templates/commands/propose.md"
+    },
+    {
+      "workflow": "apply",
+      "version": "1",
+      "template": "templates/commands/apply.md"
+    },
+    {
+      "workflow": "status",
+      "version": "1",
+      "template": "templates/commands/status.md"
+    },
+    {
+      "workflow": "archive",
+      "version": "1",
+      "template": "templates/commands/archive.md"
+    }
+  ]
 }

@@ -86,7 +86,7 @@ def test_facts_of_a_healthy_repository(
     assert openspec["version"] == "2.2.0"
     assert openspec["compatibility"] == "tested"
     assert openspec["supportedRange"] == ">=2.2.0, <3.0.0"
-    assert openspec["testedReleases"] == ["2.2.0"]
+    assert openspec["testedReleases"] == ["2.2.0", "2.3.0"]
     assert openspec["root"] == "openspec"
     assert openspec["schema"] == "spec-driven"
     assert [
@@ -233,7 +233,7 @@ def test_unsupported_version(
     assert statuses["openspec.responses"] == "skipped"
     (error,) = _errors(report)
     assert error.message == "OpenSpec 1.9.0 is not supported; supported range is >=2.2.0, <3.0.0"
-    assert error.remediation == "install a supported OpenSpec release (tested: 2.2.0)"
+    assert error.remediation == "install a supported OpenSpec release (tested: 2.2.0, 2.3.0)"
     assert report.facts["openspec"]["compatibility"] == "unsupported"
 
 
@@ -251,7 +251,7 @@ def test_unparseable_version(
 def test_untested_version_is_only_a_warning(
     initialized_repo: Path, home_dir: Path, fake_openspec: FakeOpenSpec
 ) -> None:
-    fake_openspec.set_version("2.3.0")
+    fake_openspec.set_version("2.4.0")
 
     report = run_doctor(initialized_repo, home_dir)
 
@@ -260,8 +260,8 @@ def test_untested_version_is_only_a_warning(
     assert statuses["openspec.responses"] == "passed"
     assert _errors(report) == []
     (warning,) = report.warnings
-    assert "2.3.0" in warning.message
-    assert warning.remediation == "prefer a tested OpenSpec release: 2.2.0"
+    assert "2.4.0" in warning.message
+    assert warning.remediation == "prefer a tested OpenSpec release: 2.2.0, 2.3.0"
     assert report.facts["openspec"]["compatibility"] == "untested"
 
 

@@ -1,0 +1,314 @@
+{
+  "planId": "lending",
+  "status": "archived",
+  "runs": [
+    {
+      "run": 1,
+      "startedAt": "2026-12-07T15:21:13Z",
+      "endedAt": "2026-12-07T15:41:14Z",
+      "endReason": "interrupted",
+      "routing": {
+        "explore": {
+          "worker": "sinsekvo-openspec-explore",
+          "model": "fable",
+          "effort": "high"
+        },
+        "propose": {
+          "worker": "sinsekvo-openspec-propose",
+          "model": "fable",
+          "effort": "high"
+        },
+        "apply": {
+          "worker": "sinsekvo-openspec-apply",
+          "model": "opus",
+          "effort": "medium"
+        },
+        "verify": {
+          "worker": "sinsekvo-verify",
+          "model": "fable",
+          "effort": "high"
+        },
+        "archive": {
+          "worker": "sinsekvo-openspec-archive",
+          "model": "opus",
+          "effort": "medium"
+        }
+      },
+      "skillVersions": {
+        "sinsekvo-apply": "1",
+        "sinsekvo-archive": "1",
+        "sinsekvo-explore": "1",
+        "sinsekvo-propose": "1",
+        "sinsekvo-status": "1",
+        "sinsekvo-verify": "1"
+      }
+    },
+    {
+      "run": 2,
+      "startedAt": "2026-12-07T15:41:14Z",
+      "endedAt": "2026-12-07T16:03:01Z",
+      "endReason": "released",
+      "routing": {
+        "explore": {
+          "worker": "sinsekvo-openspec-explore",
+          "model": "fable",
+          "effort": "high"
+        },
+        "propose": {
+          "worker": "sinsekvo-openspec-propose",
+          "model": "fable",
+          "effort": "high"
+        },
+        "apply": {
+          "worker": "sinsekvo-openspec-apply",
+          "model": "opus",
+          "effort": "medium"
+        },
+        "verify": {
+          "worker": "sinsekvo-verify",
+          "model": "fable",
+          "effort": "high"
+        },
+        "archive": {
+          "worker": "sinsekvo-openspec-archive",
+          "model": "opus",
+          "effort": "medium"
+        }
+      },
+      "skillVersions": {
+        "sinsekvo-apply": "1",
+        "sinsekvo-archive": "1",
+        "sinsekvo-explore": "1",
+        "sinsekvo-propose": "1",
+        "sinsekvo-status": "1",
+        "sinsekvo-verify": "1"
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "target": "item 001",
+      "stage": "explore",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-openspec-explore",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:21:23Z",
+      "finishedAt": "2026-12-07T15:23:31Z"
+    },
+    {
+      "target": "item 001",
+      "stage": "propose",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-openspec-propose",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:23:41Z",
+      "finishedAt": "2026-12-07T15:27:16Z"
+    },
+    {
+      "target": "item 001",
+      "stage": "apply",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-openspec-apply",
+      "requestedModel": "opus",
+      "requestedEffort": "medium",
+      "observedModel": "claude-opus-5-5",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:27:27Z",
+      "finishedAt": "2026-12-07T15:29:04Z"
+    },
+    {
+      "target": "item 001",
+      "stage": "verify",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-verify",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:29:18Z",
+      "finishedAt": "2026-12-07T15:31:35Z"
+    },
+    {
+      "target": "item 001",
+      "stage": "archive",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-openspec-archive",
+      "requestedModel": "opus",
+      "requestedEffort": "medium",
+      "observedModel": "claude-opus-5-5",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:31:49Z",
+      "finishedAt": "2026-12-07T15:33:32Z"
+    },
+    {
+      "target": "item 002",
+      "stage": "explore",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-openspec-explore",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:33:45Z",
+      "finishedAt": "2026-12-07T15:36:20Z"
+    },
+    {
+      "target": "item 002",
+      "stage": "propose",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-openspec-propose",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:36:32Z",
+      "finishedAt": "2026-12-07T15:39:54Z"
+    },
+    {
+      "target": "item 002",
+      "stage": "apply",
+      "attempt": 1,
+      "run": 1,
+      "worker": "sinsekvo-openspec-apply",
+      "requestedModel": "opus",
+      "requestedEffort": "medium",
+      "observedModel": "claude-opus-5-5",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:40:08Z",
+      "finishedAt": "2026-12-07T15:42:30Z"
+    },
+    {
+      "target": "item 002",
+      "stage": "verify",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-verify",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:42:36Z",
+      "finishedAt": "2026-12-07T15:44:36Z"
+    },
+    {
+      "target": "item 002",
+      "stage": "archive",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-openspec-archive",
+      "requestedModel": "opus",
+      "requestedEffort": "medium",
+      "observedModel": "claude-opus-5-5",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:44:41Z",
+      "finishedAt": "2026-12-07T15:45:59Z"
+    },
+    {
+      "target": "item 003",
+      "stage": "explore",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-openspec-explore",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:46:05Z",
+      "finishedAt": "2026-12-07T15:48:48Z"
+    },
+    {
+      "target": "item 003",
+      "stage": "propose",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-openspec-propose",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:48:56Z",
+      "finishedAt": "2026-12-07T15:53:37Z"
+    },
+    {
+      "target": "item 003",
+      "stage": "apply",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-openspec-apply",
+      "requestedModel": "opus",
+      "requestedEffort": "medium",
+      "observedModel": "claude-opus-5-5",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:53:45Z",
+      "finishedAt": "2026-12-07T15:55:20Z"
+    },
+    {
+      "target": "item 003",
+      "stage": "verify",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-verify",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:55:29Z",
+      "finishedAt": "2026-12-07T15:57:36Z"
+    },
+    {
+      "target": "item 003",
+      "stage": "archive",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-openspec-archive",
+      "requestedModel": "opus",
+      "requestedEffort": "medium",
+      "observedModel": "claude-opus-5-5",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:57:44Z",
+      "finishedAt": "2026-12-07T15:59:27Z"
+    },
+    {
+      "target": "final",
+      "stage": "verify",
+      "attempt": 1,
+      "run": 2,
+      "worker": "sinsekvo-verify",
+      "requestedModel": "fable",
+      "requestedEffort": "high",
+      "observedModel": "claude-fable-5-2",
+      "observedEffort": "unknown",
+      "result": "passed",
+      "startedAt": "2026-12-07T15:59:36Z",
+      "finishedAt": "2026-12-07T16:02:59Z"
+    }
+  ]
+}

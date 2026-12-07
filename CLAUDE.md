@@ -15,6 +15,7 @@ Sinsekvo is a Python CLI that orchestrates sequences of OpenSpec changes. The go
 | Apply formatting | `uv run ruff format .` |
 | Contract tests against the real OpenSpec only | `uv run pytest -m contract` |
 | Build the wheel and sdist | `uv build` |
+| Real agent session (consumes model usage) | `uv run python -m tests.smoke run --workdir <dir outside this repository>` |
 
 The four quality gates are lint, formatting, type check and test. All four must pass before a change is finished.
 
@@ -78,6 +79,16 @@ CI sets `SINSEKVO_REQUIRE_OPENSPEC=1` and installs the OpenSpec release pinned i
 - `init` and `update` take a `command` lock without a plan only when they change files. `sinsekvo/config.yaml` is rewritten only by `update --migrate-legacy-verify`.
 - A new host override rule or capability rule needs its documentation source in `agents/overrides.py` or `agents/capabilities.py` and a test. Both are deny-lists: an unknown model or setting produces no finding, and nothing is ever reported as verified.
 
+## Skill conventions
+
+- The bundled instructions are the six `SKILL.md` files in `resources/skills/`, the five command wrappers in `resources/templates/commands/` and the five worker templates in `resources/templates/agents/`; `resources/index.json` lists them. There is no resume skill and no wrapper for verification.
+- An instruction names only what the command line has. Write every `sinsekvo` command, option and fixed value as inline code or in a fenced block; `tests/fixtures/instructions.py` resolves each one against the command tree, and `tests/fixtures/bundle_rules.py` holds the rules every file keeps. A new rule goes there, with a test that it fails on an altered copy.
+- A skill's frontmatter holds `name`, `description` (with "Use when …", at most 1024 characters) and `metadata.version`, equal to the index version; a wrapper's holds `description` and `argument-hint`; a template's holds a description only, and its instructions name no model, no effort, no host tool and no `sinsekvo` command.
+- An evidence example in a skill is a fenced `json` block and must pass `parse_evidence`; the plan example in `sinsekvo-propose` must pass `validate_plan`.
+- Every skill and template states the untrusted-text rule and the no-bypass rule. No instruction names a bypass mode, a permission settings file, a verify skill other than `sinsekvo-verify` or a Git command that writes; a prohibition is worded without the literal. Only the owner lookup of `sinsekvo-apply` contains a shell variable, because a host matches such a command against no prefix rule.
+- Changed bytes need a new version: `tests/fixtures/released_assets.json` records the digest of every released asset by name and version. Raise the version in `index.json` (and in the skill's frontmatter) and add the new digest; never change a recorded one.
+- The real agent session is `python -m tests.smoke` (see `docs/smoke/README.md`). It runs only in a work directory outside this repository, without the user's settings and under the allow-lists of `tests/smoke/phases.py`, which `docs/smoke/README.md` repeats. Records in `docs/smoke/` come from `record`, never from a simulated agent; `tests/unit/test_smoke_stored_records.py` checks every stored record, and `docs/smoke/defects.md` lists what the sessions exposed.
+
 ## Test conventions
 
 - `tests/unit` needs no executable; `tests/integration` uses the fake OpenSpec from the `fake_openspec` fixture; `tests/contract` uses the real one.
@@ -85,6 +96,7 @@ CI sets `SINSEKVO_REQUIRE_OPENSPEC=1` and installs the OpenSpec release pinned i
 - Command-line tests start the real CLI in a subprocess through `run_cli`, so stdout, stderr and the exit code are observed as a user would see them.
 - Tests are type-checked in strict mode like the source.
 - The plan fixtures in `tests/fixtures/plans/` are compared byte for byte and are excluded from ruff. `tests/fixtures/plans.py` renders plans for tests that need other sizes, line endings or checkbox states.
+- `tests/smoke/` is not collected by pytest; its deterministic parts are tested by `tests/unit/test_smoke_*.py` on the synthetic sessions of `tests/fixtures/sessions.py`.
 
 ## Rules
 

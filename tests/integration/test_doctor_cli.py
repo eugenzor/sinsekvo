@@ -39,7 +39,7 @@ def test_blocking_finding_exits_with_four(
     assert result.returncode == 4
     assert "  FAILED   openspec.version" in result.stdout
     assert "error: OpenSpec 1.9.0 is not supported" in result.stdout
-    assert "fix: install a supported OpenSpec release (tested: 2.2.0)" in result.stdout
+    assert "fix: install a supported OpenSpec release (tested: 2.2.0, 2.3.0)" in result.stdout
     assert "  skipped  openspec.responses" in result.stdout
     assert result.stdout.splitlines()[-1] == "Result: 1 blocking problem(s), 0 warning(s)"
 

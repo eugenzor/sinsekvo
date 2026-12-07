@@ -282,7 +282,7 @@ Operating rules (they apply to every stage of this item):
 
 ### 006 — Agent skills and end-to-end workflows
 
-- [ ] Complete
+- [x] Complete
 - Change ID: sv-sinsekvo-mvp-006-agent-skills
 - Depends on: 004, 005
 

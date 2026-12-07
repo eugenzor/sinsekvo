@@ -1,0 +1,16 @@
+Lending books from the Shelf library — revision 1
+Progress: 3/3 items archived
+Approved: revision 1
+Status: COMPLETED
+
+001 Borrow and return books  COMPLETED
+002 Overdue loans            COMPLETED
+003 Loans report             COMPLETED
+Final verification           COMPLETED
+
+Archived OpenSpec changes:
+  001 openspec/changes/archive/2026-12-07-sv-lending-001-borrow-and-return
+  002 openspec/changes/archive/2026-12-07-sv-lending-002-overdue-loans
+  003 openspec/changes/archive/2026-12-07-sv-lending-003-loans-report
+
+Next action: run `sinsekvo archive lending`.

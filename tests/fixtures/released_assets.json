@@ -1,0 +1,61 @@
+{
+  "agent": {
+    "sinsekvo-openspec-apply": {
+      "1": "sha256:60626f78d73f00700a05f990eb0a78735597296c9e6fe2c0b4ad15eabd627f1e",
+      "2": "sha256:c2759d671ece07e4a0e920bac431d874ab66e34d668dcb2b1166d8e3f069047c"
+    },
+    "sinsekvo-openspec-archive": {
+      "1": "sha256:3386647ad0e70885801aa26d7788e40bb4a7e69e81dfc516a6c541088eb5acc8",
+      "2": "sha256:7b9d76cfa8380070de83ee0fe7dff0868a347b25c608ffe947f7e31ba4c75b7e"
+    },
+    "sinsekvo-openspec-explore": {
+      "1": "sha256:8f0997e156739b709275b0b32946bb06561ced96e74350cd9aa733a35b28c8f8",
+      "2": "sha256:4bbf84695c0c8e3519632caf06fd37c1b41ea15c81f3f556ec499775f204ce79"
+    },
+    "sinsekvo-openspec-propose": {
+      "1": "sha256:ba0ca5780302557b095cc744914f50a957611d29b6e049b945a84e2242e41f93",
+      "2": "sha256:df28af31d19d43894e0ee57e6e0f34d7434870b586ba98d62d97c1d3e43bb49a"
+    },
+    "sinsekvo-verify": {
+      "1": "sha256:32cdac37ed275d2ea8e38a1710bfcef4081653d9b4339e1db917dd1150bf6135",
+      "2": "sha256:8bcc7189f9e7749b3d78800455b455f4ac0c708e9a55d6b9a3bc8d473ed849d5"
+    }
+  },
+  "command": {
+    "apply": {
+      "1": "sha256:e09e7790e10fe94c78ac87d0004975fb0180b349a584ba881f50cad1283db2d7"
+    },
+    "archive": {
+      "1": "sha256:aa3a7d347624a217d44ceb62028f8733bed8b92fec9e64ee70b628a0cb6689e6"
+    },
+    "explore": {
+      "1": "sha256:c940fc101c623613bba4dd927693167064201459be9b48d38ccfc42aa2d385e4"
+    },
+    "propose": {
+      "1": "sha256:dda184e87f93fd2cc40f1d4d1860d633ed145e998aaced08599fbffff0bffc8c"
+    },
+    "status": {
+      "1": "sha256:0f216c28d1f04544d049e3c80b0c27120b0e657657d514c0f7cd43a3f982bf2c"
+    }
+  },
+  "skill": {
+    "sinsekvo-apply": {
+      "1": "sha256:e0cdf2c6a0d3200b139137a28541e2a18849e75f80e0f2ac675f271d469081a4"
+    },
+    "sinsekvo-archive": {
+      "1": "sha256:9bb2bbdd66cf887e13c7729c2f35005728cf8c9637819b7bbebd631131db0b95"
+    },
+    "sinsekvo-explore": {
+      "1": "sha256:c025847ce654596b884e06cc527b18a46e726114923c29fac657829ee03f7022"
+    },
+    "sinsekvo-propose": {
+      "1": "sha256:a80145c82642d78d8060a27b9360d071c31659faa049371af87472a7c9b59db5"
+    },
+    "sinsekvo-status": {
+      "1": "sha256:82af1d5bc607c5f165d9dea48d38ede07d8d809bcddbaf70d4343987a42bd8e5"
+    },
+    "sinsekvo-verify": {
+      "1": "sha256:4ff45bb588089925940cf59d4f3205da009452649114f6c5d3e4b33a07c87896"
+    }
+  }
+}

@@ -10,7 +10,13 @@ from typing import Any
 import pytest
 
 from tests.fixtures.agent import SimulatedAgent, prepare
-from tests.fixtures.bundles import RELEASE_V1, upgrade_to_v2, use_bundle, write_release
+from tests.fixtures.bundles import (
+    RELEASE_V1,
+    upgrade_to_v2,
+    use_bundle,
+    write_bundle,
+    write_release,
+)
 from tests.fixtures.cli import run_cli
 from tests.fixtures.config_edit import set_config, synchronize
 from tests.fixtures.crash import CHECKBOX_WRITE, KILLED
@@ -477,10 +483,31 @@ def test_skill_versions_recorded(
     assert started_event["data"]["skillVersions"] == expected
 
 
-def test_bundle_without_skills(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+def test_bundle_without_skills(
+    initialized_repo: Path,
+    fake_openspec: FakeOpenSpec,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_bundle(monkeypatch, write_bundle(tmp_path / "no-skills", package_version="1.0.0"))
+    synchronize(initialized_repo)
+
     prepare(initialized_repo, fake_openspec)
 
     assert state_of(initialized_repo)["run"]["skillVersions"] == {}
+
+
+def test_packaged_skills_are_recorded(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    prepare(initialized_repo, fake_openspec)
+
+    assert state_of(initialized_repo)["run"]["skillVersions"] == {
+        "sinsekvo-apply": "1",
+        "sinsekvo-archive": "1",
+        "sinsekvo-explore": "1",
+        "sinsekvo-propose": "1",
+        "sinsekvo-status": "1",
+        "sinsekvo-verify": "1",
+    }
 
 
 def test_skill_version_changed_between_runs(

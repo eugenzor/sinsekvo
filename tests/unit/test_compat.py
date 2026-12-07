@@ -31,16 +31,18 @@ def test_unparseable_version_quotes_the_output(text: str) -> None:
 
 def test_matrix_values() -> None:
     assert Version(2, 2, 0) == MINIMUM_VERSION
-    assert (Version(2, 2, 0),) == TESTED_RELEASES
+    assert (Version(2, 2, 0), Version(2, 3, 0)) == TESTED_RELEASES
     assert SUPPORTED_RANGE == ">=2.2.0, <3.0.0"
-    assert format_tested_releases() == "2.2.0"
+    assert format_tested_releases() == "2.2.0, 2.3.0"
 
 
 @pytest.mark.parametrize(
     ("version", "expected"),
     [
         ("2.2.0", Compatibility.TESTED),
+        ("2.3.0", Compatibility.TESTED),
         ("2.2.1", Compatibility.UNTESTED),
+        ("2.3.1", Compatibility.UNTESTED),
         ("2.9.0", Compatibility.UNTESTED),
         ("2.1.9", Compatibility.UNSUPPORTED),
         ("2.0.0", Compatibility.UNSUPPORTED),

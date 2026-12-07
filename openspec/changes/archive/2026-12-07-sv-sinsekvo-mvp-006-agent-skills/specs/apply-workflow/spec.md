@@ -1,0 +1,191 @@
+# Spec Delta
+
+## Purpose
+
+Defines how the bundled `sinsekvo-apply` skill starts or continues a plan: the checks and the approval before a run, the stage loop it drives through the command line and the native workers, and the conditions under which it stops, completes and releases the repository lock.
+
+## ADDED Requirements
+
+### Requirement: Preflight and presentation before a run
+Before starting a run the `sinsekvo-apply` skill SHALL have the agent validate the plan with `sinsekvo plan validate`, read its recorded state with `sinsekvo status`, and show the developer the plan revision, the item count and the material risks named in the proposal.
+
+#### Scenario: Presentation of a new plan
+- **WHEN** apply is invoked for a proposed, valid plan
+- **THEN** the agent shows its revision, its number of items and its material risks before any stage starts
+
+#### Scenario: Invalid plan
+- **WHEN** `sinsekvo plan validate` reports an error
+- **THEN** the agent reports the diagnostics and starts no run
+
+### Requirement: Approval rule
+The skill SHALL have the agent approve the plan with the digest `plan validate` reported when the plan was never approved and the developer invoked apply for exactly that plan. When an earlier approval exists and the content has changed, or the plan changed after the developer's invocation, the agent SHALL ask for explicit confirmation before approving. An unchanged approval is reused without a question.
+
+#### Scenario: First apply of a reviewed plan
+- **WHEN** apply is invoked for a plan that was never approved
+- **THEN** the agent approves the reported digest with `sinsekvo plan approve` and continues without asking
+
+#### Scenario: Plan changed after approval
+- **WHEN** the recorded approval differs from the plan's current digest
+- **THEN** the agent shows what state the plan is in and asks for confirmation before it approves the new content
+
+#### Scenario: Approval was withdrawn
+- **WHEN** the plan has recorded state but no approval, because the command line withdrew it after the content changed
+- **THEN** the agent treats the plan as changed, not as new, and approves only after the developer confirmed
+
+#### Scenario: Continuation
+- **WHEN** apply is invoked again for an approved, unchanged plan
+- **THEN** the agent does not approve again and asks nothing about approval
+
+### Requirement: Start or continue through one command
+The skill SHALL start and continue a plan only with `sinsekvo run start`, naming the agent session's process as the run's owner when the host exposes it. It SHALL treat a completed or archived answer as the result, and SHALL report a refusal with its code and remediation instead of working around it. A dirty worktree, a changed provenance or an ambiguous lock owner SHALL be resolved only with the developer's explicit confirmation.
+
+#### Scenario: Interrupted run is continued
+- **WHEN** a session that drove a run was killed and apply is invoked in a new session
+- **THEN** `run start` takes over the abandoned lock, ends the interrupted run and the new session continues the plan without asking the developer
+
+#### Scenario: Live owner
+- **WHEN** `run start` refuses because another live run holds the lock
+- **THEN** the agent reports the holder and stops without disturbing it
+
+#### Scenario: Completed plan
+- **WHEN** apply is invoked for a completed plan
+- **THEN** the agent reports the existing completion and starts no stage
+
+#### Scenario: Confirmation flags
+- **WHEN** `run start` refuses for uncommitted changes, changed provenance or an ambiguous lock owner
+- **THEN** the agent explains the refusal and passes `--approve-baseline`, `--acknowledge-provenance` or `--take-over-lock` only after the developer confirmed
+
+### Requirement: The command line decides every step
+After a run started the skill SHALL have the agent repeat one cycle until `sinsekvo run next` no longer offers a stage: read the offer, open the attempt with a `started` transition unless one is open, read `sinsekvo run context`, delegate, evaluate, and close the attempt with `sinsekvo run transition`. The agent MUST NOT choose an item, a stage or a retry itself, and MUST NOT edit runtime state or a completion checkbox.
+
+#### Scenario: Items complete in order
+- **WHEN** a three-item plan is applied in a real session
+- **THEN** every item passes explore, propose, apply, verify and archive in that order, the items complete in document order, and at no time is more than one of the plan's changes active
+
+#### Scenario: Open attempt after an interruption
+- **WHEN** `run next` offers a stage whose attempt is already open
+- **THEN** the agent continues that attempt without sending `started` again
+
+#### Scenario: Later item sees earlier results
+- **WHEN** the second item of a plan is explored and proposed
+- **THEN** this happens after the first item's change was archived, and the second change builds on the source and specifications the first one produced
+
+### Requirement: Stages are delegated to the named worker
+For every offered stage the skill SHALL have the agent delegate the work to the worker `run next` names, through the host's native subagent mechanism, passing the output of `run context` and the stage's exit criteria, and wait for it. Workers run one at a time. The agent MUST NOT perform a stage's work itself.
+
+#### Scenario: Default routing in a real session
+- **WHEN** a plan is applied with the default configuration
+- **THEN** explore and propose run in `sinsekvo-openspec-explore` and `sinsekvo-openspec-propose`, apply and archive in `sinsekvo-openspec-apply` and `sinsekvo-openspec-archive`, and every verification in `sinsekvo-verify`
+
+#### Scenario: Worker receives the item's context
+- **WHEN** a stage is delegated
+- **THEN** the delegation contains the plan ID, the item ID, the change ID, the exact prompt, the acceptance criteria and the evidence path from `run context`
+
+#### Scenario: Propose worker receives the exploration
+- **WHEN** the propose stage of an item is delegated
+- **THEN** the delegation names the evidence file of the item's passed exploration, which a continuing session reads from the attempts in `sinsekvo status --json`
+
+### Requirement: Block instead of substituting
+When the named worker, its skill, its model, its effort or the host's delegation mechanism is unavailable, the skill SHALL have the agent close the attempt as `blocked` with the reason, or report the refusal when no attempt is open, and stop. It MUST NOT run the stage in its own context, on its own model, with another worker or with another skill.
+
+#### Scenario: Worker cannot be started
+- **WHEN** the host reports that the named subagent does not exist
+- **THEN** the stage is recorded as blocked and no part of it is performed by the orchestrating agent
+
+#### Scenario: Skill missing
+- **WHEN** a worker reports that the skill of its stage is not installed
+- **THEN** the agent records the stage as blocked with that reason and stops
+
+### Requirement: The parent evaluates the result against the repository
+After a worker returns, the skill SHALL have the agent inspect the actual artifacts of the stage (the change's status and validation, its tasks, the changed files, the archive) before closing the attempt. For explore, propose, apply and archive the agent writes the stage's evidence file from the worker's report and its own inspection; for verification it submits the file the verifier wrote, unchanged.
+
+#### Scenario: Claimed work is checked
+- **WHEN** a worker reports success but the artifacts do not show it
+- **THEN** the agent does not report the stage as passed
+
+#### Scenario: Verification evidence is not rewritten
+- **WHEN** the verifier has written its evidence file
+- **THEN** the agent passes exactly that file to `run transition` with the verdict the file states
+
+### Requirement: Observed settings are reported honestly
+The skill SHALL have the agent pass the model a worker reported from its host context as `--observed-model`, and SHALL have it pass no observed value the worker did not report, so that the value is recorded as unknown. The agent MUST NOT report the requested value as observed.
+
+#### Scenario: Recorded provenance of a real session
+- **WHEN** a plan has been applied with the default configuration
+- **THEN** every attempt records its worker, the requested model and effort of its stage (`fable` and `high` for explore, propose and verify, `opus` and `medium` for apply and archive) and an observed model that matches the request or the literal `unknown`
+
+#### Scenario: Effort is not exposed
+- **WHEN** the host does not tell a worker its effort
+- **THEN** the observed effort of the attempt is recorded as `unknown`
+
+### Requirement: Heartbeats
+The skill SHALL have the agent refresh the run's heartbeat with `sinsekvo run heartbeat` before each delegation and after each worker returns.
+
+#### Scenario: Heartbeat around a stage
+- **WHEN** a stage is delegated
+- **THEN** the run's heartbeat is refreshed before the worker starts and again after it returned
+
+### Requirement: Repair and re-verify loop
+When item verification fails, the skill SHALL have the agent submit the failed evidence and continue with what `run next` offers: the apply stage of the same item, to which it passes the findings named by `failedVerification` in `run context`, followed by a fresh verification in the verification worker. The number of repairs is the command line's decision.
+
+#### Scenario: Verification finds a defect
+- **WHEN** the verifier reports an item as failed with findings
+- **THEN** the same change returns to the apply worker with those findings, a new verification attempt runs afterwards, and the change is not archived before a verification passed
+
+#### Scenario: Repairs exhausted
+- **WHEN** `run next` reports the item as blocked after a failed verification
+- **THEN** the agent reports the blocker and stops without archiving
+
+### Requirement: Stop conditions
+The skill SHALL have the agent stop the loop when `run next` reports a blocked disposition, when a command refuses, when the developer asks to stop, or when a worker or the agent's own inspection finds unresolved requirements, missing credentials or permissions, a major architecture conflict, changes to unrelated files, or a need to expand the scope. Such findings are recorded as a `blocked` outcome with evidence.
+
+#### Scenario: Unrelated files changed
+- **WHEN** the worktree shows changes outside the item's scope after a stage
+- **THEN** the agent records the stage as blocked, reports the files and starts no further stage
+
+#### Scenario: Developer stops the run
+- **WHEN** the developer asks to stop
+- **THEN** the agent ends the run with `sinsekvo run pause` and reports where the plan stands
+
+### Requirement: Nothing is bypassed or rolled back
+The skill MUST NOT have the agent mark an item complete, skip a test, a validation, a spec merge or an approval, pass `--skip-specs` or `--no-validate` to OpenSpec, or reset, clean, check out, stash or roll back the worktree. Partially completed work is preserved.
+
+#### Scenario: Failed check
+- **WHEN** a configured check fails during verification
+- **THEN** the item is not archived, no later item starts and the worktree is left as it is
+
+### Requirement: Final verification and report
+When `run next` offers the final stage, the skill SHALL have the agent delegate it to the verification worker, write `report.md` in the plan directory, and only then submit the final evidence. The report SHALL contain the approved revision, a summary of outcomes, the path of every owned OpenSpec archive, the check results, the criterion coverage, deviations and unresolved risks, and no secret or unfiltered command output.
+
+#### Scenario: Completed initiative
+- **WHEN** the final verification of a real session passed
+- **THEN** the plan is recorded as completed, `report.md` names the archive of every item and the result of every check, and `sinsekvo list` shows the plan as complete
+
+#### Scenario: Final verification failed
+- **WHEN** the final verifier reports failed or blocked
+- **THEN** the plan is not completed, the report does not call the initiative completed, and the agent states that corrective work needs a new approved item
+
+### Requirement: The lock is released at the end of every invocation
+The skill SHALL have the agent end the run with `sinsekvo run release` when the plan completed, blocked or cannot continue, and with `sinsekvo run pause` when the developer stopped it, so that no invocation that returns control leaves the repository lock held.
+
+#### Scenario: After completion
+- **WHEN** the plan completed
+- **THEN** no repository lock exists and the plan's state records no active run
+
+#### Scenario: After a blocker
+- **WHEN** the loop stopped on a blocker
+- **THEN** the lock is released and the blocker stays recorded
+
+### Requirement: Apply is the only way to continue
+The skill SHALL state that invoking apply again continues from the recorded state, and SHALL NOT refer to a resume workflow. Work the records show as completed is never repeated.
+
+#### Scenario: Second apply after an interruption
+- **WHEN** a run was interrupted after the first item completed and apply is invoked again
+- **THEN** the first item gets no new attempt and no second archive, and the remaining items and the final verification complete
+
+### Requirement: Run credentials stay in the session
+The skill SHALL have the agent keep the run ID and the run token from `run start` for the rest of the run, pass the token explicitly to every command that needs it, and never write the token to a file, a report or evidence.
+
+#### Scenario: Token is not persisted
+- **WHEN** a run has finished
+- **THEN** no file in the repository contains the run token

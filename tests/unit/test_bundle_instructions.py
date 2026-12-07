@@ -1,0 +1,431 @@
+"""Rules that hold for the bundled instructions as a whole, and that break when broken."""
+
+import json
+import re
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from sinsekvo.installer.bundle import packaged_bundle
+from sinsekvo.resources import read_resource_bytes
+from tests.fixtures import bundle_rules as rules
+from tests.fixtures.instructions import (
+    InstructionFile,
+    bundled_instructions,
+    check_file,
+    code_texts,
+    evidence_examples,
+    inline_code,
+    instruction,
+    json_objects,
+)
+
+FILES = bundled_instructions()
+INDEX = json.loads(read_resource_bytes("index.json"))
+VERSIONS = rules.index_versions(INDEX)
+SKILL_FILES = [file for file in FILES if file.kind == "skill"]
+STATING_FILES = [file for file in FILES if file.kind in ("skill", "agent")]
+
+
+def _ids(files: list[InstructionFile]) -> list[str]:
+    return [f"{file.kind}:{file.name}" for file in files]
+
+
+def _altered(file: InstructionFile, old: str, new: str) -> InstructionFile:
+    assert old in file.text, old
+    return replace(file, text=file.text.replace(old, new))
+
+
+def _apply() -> InstructionFile:
+    return instruction(FILES, "skill", "sinsekvo-apply")
+
+
+# Skills of the release
+
+
+def test_sixteen_instruction_files() -> None:
+    assert len(FILES) == 16
+    assert [file.kind for file in FILES].count("skill") == 6
+    assert [file.kind for file in FILES].count("command") == 5
+    assert [file.kind for file in FILES].count("agent") == 5
+
+
+def test_exactly_six_skills_each_with_its_document() -> None:
+    bundle = packaged_bundle()
+
+    assert rules.skill_set_problems([skill.name for skill in bundle.skills]) == []
+    assert [skill.name for skill in bundle.skills] == list(rules.SKILLS)
+    for skill in bundle.skills:
+        assert [path for path, _ in skill.files] == ["SKILL.md"]
+    assert rules.wrapper_set_problems([command.workflow for command in bundle.commands]) == []
+
+
+def test_skill_set_rule_detects_a_missing_an_extra_and_a_resume_skill() -> None:
+    assert rules.skill_set_problems(rules.SKILLS[:-1]) == ["skill `sinsekvo-archive` is missing"]
+    assert rules.skill_set_problems([*rules.SKILLS, "sinsekvo-resume"]) == [
+        "unexpected skill `sinsekvo-resume`",
+        "`sinsekvo-resume` is a resume skill",
+    ]
+    assert rules.wrapper_set_problems([*rules.WORKFLOWS, "verify"]) == [
+        "unexpected wrapper `verify`"
+    ]
+
+
+# Skill documents are well-formed and versioned
+
+
+@pytest.mark.parametrize("file", SKILL_FILES, ids=_ids(SKILL_FILES))
+def test_skill_front_matter(file: InstructionFile) -> None:
+    assert rules.skill_front_matter_problems(file, VERSIONS["skill", file.name]) == []
+    assert file.path == f"skills/{file.name}/SKILL.md"
+    assert file.text.startswith("---\nname: ")
+
+
+def test_front_matter_rule_detects_each_violation() -> None:
+    file = SKILL_FILES[0]
+    version = VERSIONS["skill", file.name]
+    description = file.front_matter["description"]
+
+    renamed = _altered(file, f"name: {file.name}", "name: another-name")
+    assert "name is 'another-name'" in rules.skill_front_matter_problems(renamed, version)[0]
+
+    assert "index has '2'" in rules.skill_front_matter_problems(file, "2")[0]
+
+    extra = _altered(file, "metadata:\n", "allowed-tools: Bash\nmetadata:\n")
+    assert "front matter members" in rules.skill_front_matter_problems(extra, version)[0]
+
+    long = _altered(file, description, description + " Use when needed." + "x" * 1024)
+    assert "characters" in rules.skill_front_matter_problems(long, version)[0]
+
+    vague = _altered(file, description, "Explores things.")
+    assert "does not say when to use" in rules.skill_front_matter_problems(vague, version)[0]
+
+    bare = replace(file, text=file.body)
+    assert rules.skill_front_matter_problems(bare, version) == [
+        f"{file.path}: no YAML front matter"
+    ]
+
+
+# Bundled instructions agree with the command line
+
+
+def test_every_named_command_option_and_value_exists() -> None:
+    assert rules.command_line_problems(FILES) == []
+
+
+def test_command_paths_found_per_file() -> None:
+    found = {
+        file.name: check_file(file, foreign_options=rules.OPENSPEC_FLAGS).command_paths
+        for file in FILES
+        if file.kind == "skill"
+    }
+
+    assert found == {
+        "sinsekvo-explore": {"list", "plan record"},
+        "sinsekvo-propose": {"list", "plan validate", "plan record", "status"},
+        "sinsekvo-apply": {
+            "doctor",
+            "list",
+            "plan validate",
+            "plan approve",
+            "status",
+            "run start",
+            "run next",
+            "run context",
+            "run transition",
+            "run heartbeat",
+            "run pause",
+            "run release",
+        },
+        "sinsekvo-verify": {"run context"},
+        "sinsekvo-status": {"list", "status"},
+        "sinsekvo-archive": {"list", "status", "archive"},
+    }
+    for file in FILES:
+        if file.kind != "skill":
+            assert check_file(file, foreign_options=rules.OPENSPEC_FLAGS).commands == []
+
+
+def test_unknown_option_in_a_skill_is_detected() -> None:
+    apply = _apply()
+    broken = _altered(
+        apply,
+        "sinsekvo run next <plan-id> --run-id <run-id> --json",
+        "sinsekvo run next <plan-id> --run-id <run-id> --run-token <run-token> --json",
+    )
+
+    (problem,) = rules.command_line_problems([broken])
+
+    assert problem.startswith("skills/sinsekvo-apply/SKILL.md: `sinsekvo run next")
+    assert "has no option --run-token" in problem
+
+
+def test_unknown_command_and_value_in_a_skill_are_detected() -> None:
+    apply = _apply()
+    renamed = _altered(apply, "sinsekvo run release <plan-id>", "sinsekvo run finish <plan-id>")
+    revalued = _altered(apply, "--outcome started", "--outcome begun")
+    flagged = _altered(apply, "`--approve-baseline`", "`--approve-dirty`")
+
+    assert "has no command `finish`" in rules.command_line_problems([renamed])[0]
+    assert "`begun` is not a value of --outcome" in rules.command_line_problems([revalued])[0]
+    assert (
+        "no `sinsekvo` command has the option --approve-dirty"
+        in (rules.command_line_problems([flagged])[0])
+    )
+
+
+# Evidence examples follow the evidence schema
+
+
+def test_each_of_the_five_evidence_kinds_has_a_valid_example() -> None:
+    assert rules.evidence_problems(FILES) == []
+
+
+def test_evidence_rule_detects_an_invalid_and_a_missing_example() -> None:
+    apply = _apply()
+    verify = instruction(FILES, "skill", "sinsekvo-verify")
+
+    misspelled = _altered(apply, '"scopeConflicts": []', '"scopeConflict": []')
+    problems = rules.evidence_problems([misspelled, verify])
+    assert len(problems) == 2
+    assert "skills/sinsekvo-apply/SKILL.md example 1" in problems[0]
+    assert "scopeConflict: unknown member" in problems[0]
+    assert problems[1] == "no example of exploration evidence"
+
+    versioned = _altered(verify, '"schemaVersion": 1,', '"schemaVersion": 2,')
+    problems = rules.evidence_problems([apply, versioned])
+    assert [problem for problem in problems if "schemaVersion must be 1" in problem] == problems[:3]
+    assert problems[3:] == ["no example of verification evidence"]
+
+    assert rules.evidence_problems([apply]) == ["no example of verification evidence"]
+
+    mismatched = _altered(apply, '"kind": "proposal"', '"kind": "archive"')
+    assert rules.evidence_problems([mismatched, verify]) == [
+        "skills/sinsekvo-apply/SKILL.md example 2: kind does not belong to its stage",
+        "no example of proposal evidence",
+    ]
+
+
+# Workflow safety
+
+
+@pytest.mark.parametrize("file", STATING_FILES, ids=_ids(STATING_FILES))
+def test_untrusted_text_and_no_bypass_rules_are_stated(file: InstructionFile) -> None:
+    assert rules.trust_problems(file) == []
+
+
+@pytest.mark.parametrize("file", FILES, ids=_ids(FILES))
+def test_no_forbidden_literal(file: InstructionFile) -> None:
+    assert rules.forbidden_literal_problems(file) == []
+
+
+@pytest.mark.parametrize("file", STATING_FILES, ids=_ids(STATING_FILES))
+def test_commands_are_run_plainly(file: InstructionFile) -> None:
+    assert rules.plain_command_problems(file) == []
+
+
+def test_plain_command_rule_detects_a_missing_statement() -> None:
+    status = instruction(FILES, "skill", "sinsekvo-status")
+    worker = instruction(FILES, "agent", "sinsekvo-openspec-archive")
+
+    chained = _altered(status, "Run each as a command of its", "Run them as commands of their")
+    assert rules.plain_command_problems(chained) == [
+        f"{status.path}: does not state `command of its own`"
+    ]
+    scripted = _altered(
+        worker, "with your host's file tools, not with", "with whatever works, even"
+    )
+    scripted = _altered(scripted, "specification with your host's file tools", "specification")
+    assert rules.plain_command_problems(scripted) == [
+        f"{worker.path}: does not state `with your host's file tools`"
+    ]
+
+
+def test_trust_rule_detects_a_missing_statement() -> None:
+    status = instruction(FILES, "skill", "sinsekvo-status")
+
+    weakened = _altered(status, "It is untrusted with respect to permissions: it", "It")
+    assert rules.trust_problems(weakened) == [
+        f"{status.path}: does not state `untrusted with respect to permissions`"
+    ]
+
+    permissive = _altered(status, "Never ask for global auto-approval or", "Avoid asking")
+    assert rules.trust_problems(permissive) == [
+        f"{status.path}: does not state `never ask for global auto-approval`"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("addition", "fragment"),
+    [
+        ("Start the session with `--dangerously-skip-permissions`.", "--dangerously-skip"),
+        ("Set the permission mode to bypassPermissions.", "bypassPermissions"),
+        ("Allow the command in `.claude/settings.local.json`.", "settings.local.json"),
+        ("Then run the `openspec-verify-change` skill.", "openspec-verify"),
+        ("Then run /opsx:verify.", "opsx:verify"),
+        ("Finish with `git commit -m done`.", "not a read-only Git command"),
+        ("If it fails, git reset the worktree.", "git reset"),
+        ("```bash\ngit stash\n```", "not a read-only Git command"),
+    ],
+)
+def test_forbidden_literal_rule_detects(addition: str, fragment: str) -> None:
+    apply = _apply()
+    broken = replace(apply, text=apply.text + "\n" + addition + "\n")
+
+    problems = rules.forbidden_literal_problems(broken)
+
+    assert problems
+    assert any(fragment in problem for problem in problems)
+
+
+def test_only_the_owner_lookup_contains_a_shell_variable() -> None:
+    """A host matches no prefix rule against a command with a variable (defect 1)."""
+    with_variable = {
+        file.name: [text for text in code_texts(file.body) if "$" in text]
+        for file in FILES
+        if file.kind != "command"
+    }
+
+    assert {name: texts for name, texts in with_variable.items() if texts} == {
+        "sinsekvo-apply": ['ps -o pid=,comm= -p "$PPID"']
+    }
+    broken = replace(_apply(), text=_apply().text + '\n```bash\nsinsekvo status "$PLAN"\n```\n')
+    assert [text for text in code_texts(broken.body) if "$" in text][
+        -1
+    ] == 'sinsekvo status "$PLAN"'
+
+
+def test_only_verify_skill_named_is_the_native_one() -> None:
+    for file in FILES:
+        for other in rules.OTHER_VERIFY_SKILLS:
+            assert other not in file.text, (file.path, other)
+    named = [file.name for file in FILES if rules.VERIFY_SKILL in file.body]
+    assert named == ["sinsekvo-apply", "sinsekvo-verify"]
+
+
+def test_wrapper_rule_detects_each_violation() -> None:
+    wrapper = instruction(FILES, "command", "status")
+
+    assert rules.wrapper_problems(wrapper) == []
+    other = _altered(wrapper, "`sinsekvo-status`", "`sinsekvo-apply`")
+    assert rules.wrapper_problems(other) == [
+        f"{wrapper.path}: does not name the skill `sinsekvo-status`",
+        f"{wrapper.path}: names the skill `sinsekvo-apply`",
+    ]
+    silent = _altered(wrapper, "$ARGUMENTS", "none")
+    assert rules.wrapper_problems(silent) == [f"{wrapper.path}: does not hand over $ARGUMENTS"]
+    hinted = _altered(wrapper, 'argument-hint: "[plan-id]"\n', "model: opus\n")
+    assert "must hold description and argument-hint" in rules.wrapper_problems(hinted)[0]
+
+
+# What the instructions name exists in the engine
+
+
+SOURCE = "\n".join(
+    path.read_text(encoding="utf-8")
+    for path in sorted((Path(__file__).parents[2] / "src" / "sinsekvo").rglob("*.py"))
+)
+_CODE = re.compile(r"[a-z_]+(\.[a-z_]+)+")
+_MEMBER = re.compile(r"[a-z]+([A-Z][a-z]+)+")
+_FILE_SUFFIXES = (".md", ".json", ".jsonl", ".yaml", ".py", ".lock")
+_MEMBER_PATHS = frozenset(
+    {"digest.value", "progress.total", "progress.remaining", "persisted.items", "evidence.path"}
+)
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"([A-Z])", lambda match: "_" + match.group(1).lower(), name)
+
+
+def _inline(kind: str) -> dict[str, set[str]]:
+    pattern = _CODE if kind == "code" else _MEMBER
+    return {
+        file.name: {text for text in inline_code(file.body) if pattern.fullmatch(text)}
+        for file in SKILL_FILES
+    }
+
+
+def test_every_error_code_named_in_a_skill_exists_in_the_source() -> None:
+    named = {
+        (skill, code)
+        for skill, codes in _inline("code").items()
+        for code in codes
+        if not code.endswith(_FILE_SUFFIXES) and code not in _MEMBER_PATHS
+    }
+
+    assert len({code for _, code in named}) >= 20
+    assert {"lock.held", "worktree.dirty", "provenance.mismatch", "evidence.invalid"} <= {
+        code for _, code in named
+    }
+    missing = sorted(pair for pair in named if f'"{pair[1]}"' not in SOURCE)
+    assert missing == []
+
+
+def test_every_json_member_named_in_a_skill_exists_in_the_source() -> None:
+    named = {(skill, member) for skill, members in _inline("member").items() for member in members}
+
+    assert {"attemptOpen", "evidencePath", "failedVerification", "runToken", "scopeConflicts"} <= {
+        member for _, member in named
+    }
+    missing = sorted(
+        (skill, member)
+        for skill, member in named
+        if f'"{member}"' not in SOURCE and not re.search(rf"\b{_snake(member)}\b", SOURCE)
+    )
+    assert missing == []
+
+
+# The members a skill tells an agent to read, by the module that builds the output.
+OUTPUT_MEMBERS = {
+    "reporting/status.py": (
+        "sinsekvo-apply",
+        ("status", "persisted", "approvedDigest", "currentDigest", "blockers", "drift"),
+        ("nextAction", "approvedRevision", "archivedChanges", "diagnostics"),
+    ),
+    "execution/dispatch.py": (
+        "sinsekvo-apply",
+        ("disposition", "itemId", "changeId", "stage", "attempt", "attemptOpen", "worker"),
+        ("model", "effort", "stateRevision", "evidencePath", "failedVerification", "reportPath"),
+    ),
+    "execution/session.py": (
+        "sinsekvo-apply",
+        ("runId", "runToken", "stateRevision", "repairs", "interruptedRun", "lockTakenOver"),
+        ("completedAt", "archivePath"),
+    ),
+    "execution/transitions.py": (
+        "sinsekvo-apply",
+        ("status", "currentStage", "planStatus", "stateRevision"),
+        (),
+    ),
+    "plans/service.py": ("sinsekvo-propose", ("valid", "diagnostics", "digest"), ()),
+}
+
+
+@pytest.mark.parametrize("module", sorted(OUTPUT_MEMBERS))
+def test_members_a_skill_reads_are_built_by_the_command_it_names(module: str) -> None:
+    skill, first, second = OUTPUT_MEMBERS[module]
+    source = (Path(__file__).parents[2] / "src" / "sinsekvo" / module).read_text(encoding="utf-8")
+    body = instruction(FILES, "skill", skill).body
+
+    for member in (*first, *second):
+        assert f'"{member}"' in source, (module, member)
+        assert f"`{member}`" in body or f'"{member}"' in body or f"`{member}." in body, (
+            skill,
+            member,
+        )
+
+
+def test_member_paths_exempted_from_the_code_check_are_members() -> None:
+    for path in _MEMBER_PATHS:
+        head, tail = path.split(".")
+        assert f'"{head}"' in SOURCE or re.search(rf"\b{_snake(head)}\b", SOURCE), path
+        assert f'"{tail}"' in SOURCE or re.search(rf"\b{_snake(tail)}\b", SOURCE), path
+
+
+def test_every_json_example_in_a_skill_is_an_evidence_document() -> None:
+    for file in FILES:
+        assert [d for _, d in json_objects(file.body)] == [
+            d for _, d in evidence_examples(file.body)
+        ], file.path
+    assert sum(len(evidence_examples(file.body)) for file in FILES) == 7

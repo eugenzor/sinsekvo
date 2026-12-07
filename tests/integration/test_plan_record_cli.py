@@ -14,10 +14,12 @@ from sinsekvo.core.clock import parse_timestamp, utc_now
 from sinsekvo.core.hashing import sha256_digest
 from sinsekvo.core.paths import ProjectLayout
 from sinsekvo.persistence.lock import acquire, new_run_credentials
+from tests.fixtures.agent import prepare
 from tests.fixtures.cli import CliResult, run_cli
+from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plan_corpus import invalid_plan, valid_plan
 from tests.fixtures.plans import chained_items, render_plan, write_plan
-from tests.fixtures.repos import snapshot_tree
+from tests.fixtures.repos import add_change, snapshot_tree
 
 VALID = valid_plan("minimal.md")
 METADATA = "sinsekvo/plans/demo/metadata.json"
@@ -378,3 +380,46 @@ def test_no_lock_remains_after_success_or_failure(initialized_repo: Path, plan: 
     assert (
         sorted(path.name for path in (initialized_repo / "sinsekvo" / ".runtime").iterdir()) == []
     )
+
+
+# Ownership: a plan whose items already have their changes can still be revised.
+
+
+def test_revised_plan_with_a_started_item_is_recorded(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """Found by the real agent session: recording ignored the changes the plan owns."""
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.advance_to("001", "apply")
+    assert agent.release().returncode == 0
+    assert (initialized_repo / "openspec" / "changes" / "sv-demo-001-step").is_dir()
+    plan = initialized_repo / "sinsekvo" / "plans" / "demo" / "plan.md"
+    plan.write_bytes(plan.read_bytes().replace(b"- Revision: 1\n", b"- Revision: 2\n"))
+
+    recorded = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
+
+    assert recorded.returncode == 0, recorded.stderr
+    assert recorded.stderr == ""
+    revisions = recorded.json()["metadata"]["proposalRevisions"]
+    assert (revisions[-1]["revision"], revisions[-1]["digest"]) == (
+        2,
+        _digest(initialized_repo)["value"],
+    )
+
+
+def test_change_the_plan_does_not_own_still_collides_when_recording(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.advance_to("001", "apply")
+    assert agent.release().returncode == 0
+    add_change(initialized_repo, "sv-demo-002-step")
+    before = snapshot_tree(initialized_repo / "sinsekvo" / "plans")
+
+    recorded = _record(initialized_repo, "demo", "--activity", "proposal", "--json")
+
+    assert recorded.returncode == 2
+    assert "[plan.change_id.openspec_collision]" in recorded.stderr
+    assert "sv-demo-002-step" in recorded.stderr
+    assert "sv-demo-001-step" not in recorded.stderr
+    assert snapshot_tree(initialized_repo / "sinsekvo" / "plans") == before

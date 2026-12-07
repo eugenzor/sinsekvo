@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
 from tests.fixtures.cli import run_cli
 from tests.fixtures.real import run_real
 from tests.fixtures.repos import snapshot_tree
@@ -55,6 +56,13 @@ def test_init_doctor_and_update_keep_openspec_untouched(claude_repo: Path) -> No
         item["found"] for item in doctor.json()["openspec"]["workflows"] if item["required"]
     } == {True}
     assert len(list((claude_repo / ".claude" / "agents").iterdir())) == 5
-    assert snapshot_tree(claude_repo / ".claude" / "skills") == skills
+    installed = snapshot_tree(claude_repo / ".claude" / "skills")
+    own = {key: value for key, value in installed.items() if key.startswith("sinsekvo-")}
+    assert {key: value for key, value in installed.items() if key not in own} == skills
+    assert sorted(key for key in own if "/" not in key) == sorted(SKILLS)
+    assert sorted(
+        path.name for path in (claude_repo / ".claude" / "commands" / "sinsekvo").iterdir()
+    ) == (sorted(f"{workflow}.md" for workflow in WORKFLOWS))
+    assert [f for f in doctor.json()["findings"] if f["check"].startswith("assets")] == []
     assert snapshot_tree(claude_repo / ".agents") == shared
     assert snapshot_tree(claude_repo / "openspec") == openspec

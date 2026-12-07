@@ -8,16 +8,10 @@ from sinsekvo.agents.adapters.claude_code import ClaudeCodeAdapter
 from sinsekvo.cli import app
 from tests.fixtures.cli import run_cli
 from tests.fixtures.fake import FakeOpenSpec
+from tests.fixtures.release import claude_code_assets
 from tests.fixtures.repos import install_required_skills, snapshot_tree
 
-WORKERS = (
-    "sinsekvo-openspec-explore",
-    "sinsekvo-openspec-propose",
-    "sinsekvo-openspec-apply",
-    "sinsekvo-verify",
-    "sinsekvo-openspec-archive",
-)
-RESTART_MESSAGE = ClaudeCodeAdapter().restart_advice({"agent"}).message
+RESTART = ClaudeCodeAdapter().restart_advice({"skill", "command", "agent"})
 
 
 @pytest.fixture
@@ -44,11 +38,12 @@ def test_text_summary(ready_repo: Path) -> None:
         "Adapters: claude-code",
         "Managed assets (sinsekvo/.installation.json):",
         *(
-            f"  install   claude-code agent {worker} 1: .claude/agents/{worker}.md"
-            for worker in WORKERS
+            f"  install   claude-code {asset['kind']} {asset['name']} {asset['version']}: "
+            f"{asset['path']}"
+            for asset in claude_code_assets()
         ),
         "Session restart:",
-        f"  claude-code: if-not-detected - {RESTART_MESSAGE}",
+        f"  claude-code: required - {RESTART.message}",
         "Next steps:",
         "  sinsekvo doctor",
     ]
@@ -90,16 +85,16 @@ def test_structured_summary(ready_repo: Path) -> None:
             {
                 "action": "install",
                 "adapter": "claude-code",
-                "kind": "agent",
-                "name": worker,
-                "version": "1",
-                "path": f".claude/agents/{worker}.md",
+                "kind": asset["kind"],
+                "name": asset["name"],
+                "version": asset["version"],
+                "path": asset["path"],
                 "state": "missing",
             }
-            for worker in WORKERS
+            for asset in claude_code_assets()
         ],
         "sessionRestart": [
-            {"adapter": "claude-code", "restart": "if-not-detected", "message": RESTART_MESSAGE}
+            {"adapter": "claude-code", "restart": "required", "message": RESTART.message}
         ],
         "warnings": [],
         "nextSteps": ["sinsekvo doctor"],
@@ -132,7 +127,7 @@ def test_unsupported_version_exits_with_four_and_creates_nothing(
     assert result.returncode == 4
     assert result.stdout == ""
     assert "OpenSpec 3.1.0 is not supported; supported range is >=2.2.0, <3.0.0" in result.stderr
-    assert "fix: install a supported OpenSpec release (tested: 2.2.0)" in result.stderr
+    assert "fix: install a supported OpenSpec release (tested: 2.2.0, 2.3.0)" in result.stderr
     assert snapshot_tree(ready_repo) == before
 
 

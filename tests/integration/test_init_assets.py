@@ -15,6 +15,7 @@ from sinsekvo.persistence.lock import acquire
 from tests.fixtures.bundles import upgrade_to_v2
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.processes import living_process
+from tests.fixtures.release import claude_code_assets, claude_code_paths
 from tests.fixtures.repos import add_skill, install_required_skills, snapshot_tree
 from tests.fixtures.runtime import MOMENT
 from tests.fixtures.snapshots import content_snapshot, tree_snapshot
@@ -121,11 +122,15 @@ def test_unknown_tool(ready_repo: Path, home_dir: Path, tools: str) -> None:
 def test_fresh_repository_installs_the_definitions(ready_repo: Path, home_dir: Path) -> None:
     result = initialize(ready_repo, home_dir)
 
-    assert sorted(_paths(ready_repo)) == list(AGENTS)
-    for path in AGENTS:
+    assert sorted(_paths(ready_repo)) == claude_code_paths()
+    for asset in claude_code_assets():
+        path = asset["path"]
         entry = next(e for e in _manifest(ready_repo)["assets"] if e["path"] == path)  # type: ignore[attr-defined]
         assert entry["digest"] == sha256_digest((ready_repo / path).read_bytes())
-        assert entry["version"] == "1"
+        assert entry["version"] == asset["version"]
+    assert [path for path in claude_code_paths() if path.startswith(".claude/agents/")] == list(
+        AGENTS
+    )
     fields = {path: _frontmatter(ready_repo / path) for path in AGENTS}
     assert {path: (f["model"], f["effort"]) for path, f in fields.items()} == {
         ".claude/agents/sinsekvo-openspec-apply.md": ("opus", "medium"),
@@ -137,7 +142,8 @@ def test_fresh_repository_installs_the_definitions(ready_repo: Path, home_dir: P
     assert {item.action for item in result.assets} == {"install"}
     assert _manifest(ready_repo)["configDigest"] == default_config().digest
     (advice,) = result.session_restart
-    assert advice.restart == "if-not-detected"
+    # The release installs command wrappers, which only a new session picks up.
+    assert advice.restart == "required"
 
 
 def test_definitions_follow_an_existing_configuration(ready_repo: Path, home_dir: Path) -> None:
@@ -168,7 +174,7 @@ def test_layout_without_a_manifest(ready_repo: Path, home_dir: Path) -> None:
     result = initialize(ready_repo, home_dir)
 
     assert {item.action for item in result.assets} == {"record"}
-    assert sorted(_paths(ready_repo)) == list(AGENTS)
+    assert sorted(_paths(ready_repo)) == claude_code_paths()
     assert {path: (ready_repo / path).read_bytes() for path in kept} == kept
 
 

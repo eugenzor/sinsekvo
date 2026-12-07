@@ -355,7 +355,11 @@ def plan_record(
         command_lock(workspace.layout, plan_id=plan_id, command="plan record", at=utc_now()),
     ):
         result = record_activity(
-            workspace.layout, plan_id, activity.value, openspec_dir=workspace.openspec_dir
+            workspace.layout,
+            plan_id,
+            activity.value,
+            openspec_dir=workspace.openspec_dir,
+            owned_change_ids=recorded_ownership(workspace, plan_id),
         )
     if json_output:
         emit_json(result.to_json())

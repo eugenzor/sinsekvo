@@ -1,0 +1,20 @@
+Lending books from the Shelf library — revision 1
+Progress: 1/3 items archived
+Approved: revision 1
+Status: INTERRUPTED
+
+001 Borrow and return books  COMPLETED
+002 Overdue loans            RUNNING / APPLY
+003 Loans report             PENDING
+
+Attempts:
+  002 apply: #1 open
+
+Archived OpenSpec changes:
+  001 openspec/changes/archive/2026-12-07-sv-lending-001-borrow-and-return
+
+Drift (found in the repository, not recorded in the state):
+  [lock.abandoned] repair plan: the repository lock 22ad1d4e-3081-41b2-af63-cb596b6cc58d of run 2c8e4238-e8d7-4c15-9e42-fb0486ac3094 of plan `lending` was left behind: the owner process 238986 no longer exists
+  [run.interrupted] repair plan: run 2c8e4238-e8d7-4c15-9e42-fb0486ac3094 is recorded as active, but no live lock holds it
+
+Next action: invoke Apply again; `sinsekvo run recover lending` repairs without starting a run.

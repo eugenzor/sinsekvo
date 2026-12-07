@@ -1,6 +1,7 @@
 """The built distributions carry the bundled resources."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import pytest
 
 from sinsekvo.config import default_config_bytes
 from sinsekvo.resources import read_resource_bytes
+from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
 
 REPOSITORY = Path(__file__).parents[2]
 TEMPLATE = "sinsekvo/resources/templates/config.yaml"
@@ -68,6 +70,77 @@ def test_wheel_contains_the_bundle(distributions: Path) -> None:
             assert wheel.read(f"sinsekvo/resources/{file}") == read_resource_bytes(file), file
 
     assert sum(1 for file in files if file.startswith("templates/agents/")) == 5
+
+
+@pytest.mark.packaging
+def test_wheel_contains_the_skills_and_command_wrappers(distributions: Path) -> None:
+    with _wheel(distributions) as wheel:
+        names = set(wheel.namelist())
+        for skill in SKILLS:
+            path = f"skills/{skill}/SKILL.md"
+            assert wheel.read(f"sinsekvo/resources/{path}") == read_resource_bytes(path), skill
+        for workflow in WORKFLOWS:
+            path = f"templates/commands/{workflow}.md"
+            assert wheel.read(f"sinsekvo/resources/{path}") == read_resource_bytes(path), workflow
+
+    assert sorted(name for name in names if name.startswith("sinsekvo/resources/skills/")) == (
+        sorted(f"sinsekvo/resources/skills/{skill}/SKILL.md" for skill in SKILLS)
+    )
+    assert sorted(
+        name for name in names if name.startswith("sinsekvo/resources/templates/commands/")
+    ) == sorted(f"sinsekvo/resources/templates/commands/{workflow}.md" for workflow in WORKFLOWS)
+
+
+@pytest.mark.packaging
+def test_sdist_contains_the_skills_and_command_wrappers(distributions: Path) -> None:
+    (sdist,) = distributions.glob("sinsekvo-*.tar.gz")
+    expected = [
+        *(f"skills/{skill}/SKILL.md" for skill in SKILLS),
+        *(f"templates/commands/{workflow}.md" for workflow in WORKFLOWS),
+    ]
+    with tarfile.open(sdist) as archive:
+        names = archive.getnames()
+        for path in expected:
+            (name,) = [n for n in names if n.endswith(f"src/sinsekvo/resources/{path}")]
+            member = archive.extractfile(name)
+            assert member is not None
+            assert member.read() == read_resource_bytes(path), path
+
+
+@pytest.mark.packaging
+def test_bundle_of_the_unpacked_wheel_lists_the_skills_and_wrappers(
+    distributions: Path, tmp_path: Path
+) -> None:
+    unpacked = tmp_path / "site"
+    with _wheel(distributions) as wheel:
+        for name in wheel.namelist():
+            wheel.extract(name, unpacked)
+    script = (
+        "import json, sinsekvo; from sinsekvo.installer.bundle import packaged_bundle; "
+        "b = packaged_bundle(); "
+        "print(json.dumps({'file': sinsekvo.__file__, "
+        "'skills': [[s.name, s.version, [f for f, _ in s.files]] for s in b.skills], "
+        "'commands': [c.workflow for c in b.commands], "
+        "'agents': [[a.name, a.version] for a in b.agents]}))"
+    )
+    working_directory = tmp_path / "elsewhere"
+    working_directory.mkdir()
+
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=working_directory,
+        env={**os.environ, "PYTHONPATH": str(unpacked)},
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+
+    loaded = json.loads(completed.stdout)
+    assert not tmp_path.is_relative_to(REPOSITORY)
+    assert Path(loaded["file"]).is_relative_to(unpacked)
+    assert loaded["skills"] == [[skill, "1", ["SKILL.md"]] for skill in SKILLS]
+    assert loaded["commands"] == list(WORKFLOWS)
+    assert [version for _, version in loaded["agents"]] == ["2"] * 5
 
 
 @pytest.mark.packaging
