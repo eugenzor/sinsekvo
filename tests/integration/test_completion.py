@@ -11,13 +11,14 @@ from sinsekvo.execution import completion
 from sinsekvo.execution.plan_access import validate_with_state
 from sinsekvo.plans.completion import write_marker
 from sinsekvo.plans.models import PlanDocument
-from tests.fixtures.agent import SimulatedAgent, plan_state, prepare
+from tests.fixtures.agent import FAILING_CHECK, SimulatedAgent, configure, plan_state, prepare
 from tests.fixtures.cli import CliResult, run_cli
-from tests.fixtures.engine import events_of, lock_path
+from tests.fixtures.engine import commit_all, events_of, lock_path
 from tests.fixtures.evidence import evidence_document, write_evidence
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plans import ItemSpec, chained_items
 from tests.fixtures.repos import add_archive, add_change
+from tests.fixtures.snapshots import content_snapshot
 
 PLAN = "sinsekvo/plans/demo/plan.md"
 CHANGES = "openspec/changes"
@@ -378,3 +379,91 @@ def test_archive_gate_failure_after_the_archive_is_not_resumed(agent: SimulatedA
     assert refused.json()["error"]["code"] == "run.blocked"
     assert "[gate.inputs_changed]" in refused.stderr
     assert plan_state(agent.repo)["items"]["001"]["blocker"]["code"] == "gate.inputs_changed"
+
+
+def test_failing_configured_final_check_keeps_the_plan_open(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """AC-12: a configured final check exits nonzero; the plan is neither completed nor archived."""
+    agent = prepare(initialized_repo, fake_openspec, chained_items(2), start=False)
+    configure(initialized_repo, verification={"final_checks": [FAILING_CHECK]})
+    commit_all(initialized_repo)
+    assert agent.start().returncode == 0
+    agent.advance_to(None, "verify")
+
+    step = agent.step()
+
+    assert step.closed is not None
+    assert (step.closed.returncode, step.closed.json()["error"]["code"]) == (
+        3,
+        "gate.checks_failed",
+    )
+    state = plan_state(initialized_repo)
+    assert (state["status"], state["completedAt"]) == ("blocked", None)
+    assert (state["final"]["status"], state["final"]["blocker"]["code"]) == (
+        "blocked",
+        "gate.checks_failed",
+    )
+    assert _plan_bytes(initialized_repo).count(b"- [x] Complete") == 2
+    assert not (initialized_repo / "sinsekvo/plans/demo/metadata.json").exists()
+    assert agent.release().returncode == 0
+    listed = run_cli("list", "--json", cwd=initialized_repo).json()["plans"]
+    assert [(e["id"], e["completedItems"], e["totalItems"], e["completedAt"]) for e in listed] == [
+        ("demo", 2, 2, None)
+    ]
+    row = run_cli("list", cwd=initialized_repo).stdout.splitlines()[1]
+    assert "2/2 items" in row
+    assert row.endswith("blocked")
+    assert "Complete" not in row
+
+    before = content_snapshot(initialized_repo / "sinsekvo")
+
+    archived = run_cli("archive", "demo", "--json", cwd=initialized_repo)
+
+    assert (archived.returncode, archived.json()["error"]["code"]) == (3, "archive.not_completed")
+    assert content_snapshot(initialized_repo / "sinsekvo") == before
+    assert list((initialized_repo / "sinsekvo/archive").iterdir()) == []
+
+
+def test_checked_corrective_item_does_not_start(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """AC-48: a corrective item whose box is already checked is not taken as completed."""
+    agent = _complete_items(initialized_repo, fake_openspec)
+    agent.script[("final", "verify", 1)] = "fail"
+    agent.step()
+    assert agent.release().returncode == 0
+    from tests.fixtures.engine import write_demo_plan
+
+    items = [*chained_items(2), ItemSpec("003", "sv-demo-003-fix", ("002",), title="Fix")]
+    write_demo_plan(initialized_repo, items, revision=2)
+    plan = initialized_repo / PLAN
+    plan.write_bytes(plan.read_bytes().replace(b"- [ ] Complete", b"- [x] Complete"))
+    commit_all(initialized_repo)
+    assert agent.approve().returncode == 0
+    before = content_snapshot(initialized_repo / "sinsekvo")
+
+    refused = agent.start()
+
+    assert (refused.returncode, refused.json()["error"]["code"]) == (
+        3,
+        "plan.checkbox_without_completion",
+    )
+    assert content_snapshot(initialized_repo / "sinsekvo") == before
+    assert not lock_path(initialized_repo).exists()
+    status = run_cli("status", "demo", "--json", cwd=initialized_repo).json()
+    corrective = next(item for item in status["items"] if item["itemId"] == "003")
+    assert (corrective["status"], corrective["classification"]) == ("pending", "pending")
+    assert status["completedAt"] is None
+    (entry,) = run_cli("list", "--json", cwd=initialized_repo).json()["plans"]
+    assert (entry["completedItems"], entry["totalItems"]) == (2, 3)
+
+    plan.write_bytes(
+        plan.read_bytes().replace(
+            b"- [x] Complete\n- Change ID: sv-demo-003-fix",
+            b"- [ ] Complete\n- Change ID: sv-demo-003-fix",
+        )
+    )
+    assert agent.start().returncode == 0
+    offered = agent.next()
+    assert (offered["itemId"], offered["stage"]) == ("003", "explore")

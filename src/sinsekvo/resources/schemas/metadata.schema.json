@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "CompletionRecord": {
+      "additionalProperties": false,
+      "description": "Final acceptance: the accepted digest and the plan-relative path of the final report.",
+      "properties": {
+        "completedAt": {
+          "title": "Completedat",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "digestVersion": {
+          "minimum": 1,
+          "title": "Digestversion",
+          "type": "integer"
+        },
+        "report": {
+          "title": "Report",
+          "type": "string"
+        }
+      },
+      "required": [
+        "completedAt",
+        "digest",
+        "digestVersion",
+        "report"
+      ],
+      "title": "CompletionRecord",
+      "type": "object"
+    },
+    "ExplorationRecord": {
+      "additionalProperties": false,
+      "description": "The exploration document as last recorded.",
+      "properties": {
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "digest",
+        "recordedAt"
+      ],
+      "title": "ExplorationRecord",
+      "type": "object"
+    },
+    "ProposalRevision": {
+      "additionalProperties": false,
+      "description": "One recorded state of the proposed plan: its revision and approval digest.",
+      "properties": {
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "digestVersion": {
+          "minimum": 1,
+          "title": "Digestversion",
+          "type": "integer"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "digest",
+        "digestVersion",
+        "recordedAt"
+      ],
+      "title": "ProposalRevision",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The content of ``metadata.json``, members in the order they are written.",
+  "properties": {
+    "completion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CompletionRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "createdAt": {
+      "title": "Createdat",
+      "type": "string"
+    },
+    "exploration": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExplorationRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "planId": {
+      "title": "Planid",
+      "type": "string"
+    },
+    "proposalRevisions": {
+      "items": {
+        "$ref": "#/$defs/ProposalRevision"
+      },
+      "title": "Proposalrevisions",
+      "type": "array"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "updatedAt": {
+      "title": "Updatedat",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "planId",
+    "createdAt",
+    "updatedAt",
+    "exploration",
+    "proposalRevisions",
+    "completion"
+  ],
+  "title": "sinsekvo/plans/<plan-id>/metadata.json",
+  "type": "object"
+}

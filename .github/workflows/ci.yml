@@ -24,8 +24,10 @@ jobs:
         python-version: ["3.12", "3.13", "3.14"]
     env:
       UV_PYTHON: ${{ matrix.python-version }}
-      # Contract tests against the real OpenSpec must run here, never skip.
+      # Contract tests against the real OpenSpec and the packaging tests,
+      # including the clean-environment wheel test, must run here, never skip.
       SINSEKVO_REQUIRE_OPENSPEC: "1"
+      SINSEKVO_REQUIRE_UV: "1"
       DO_NOT_TRACK: "1"
     steps:
       - uses: actions/checkout@v7
@@ -55,3 +57,79 @@ jobs:
 
       - name: Test
         run: uv run pytest
+
+  # The contract tests against every other OpenSpec release listed in
+  # TESTED_RELEASES; together with the pin above, CI installs exactly those.
+  openspec-releases:
+    name: OpenSpec ${{ matrix.openspec }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        openspec: ["2.3.0"]
+    env:
+      SINSEKVO_REQUIRE_OPENSPEC: "1"
+      SINSEKVO_REQUIRE_UV: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install the OpenSpec release
+        run: npm install --global @fission-ai/openspec@${{ matrix.openspec }}
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Contract tests
+        run: uv run pytest -m contract
+
+  # The test suite on the lowest dependency versions that pyproject.toml
+  # allows, on the lowest supported Python.
+  minimum-dependencies:
+    name: Minimum dependencies / Python 3.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SINSEKVO_REQUIRE_OPENSPEC: "1"
+      SINSEKVO_REQUIRE_UV: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install the pinned OpenSpec release
+        run: npm install --global @fission-ai/openspec@2.2.0
+
+      - name: Install the lowest allowed dependencies
+        run: |
+          uv venv --python 3.12 .minimum
+          uv pip install --python .minimum --no-build --resolution lowest-direct -r pyproject.toml "pytest>=8.0"
+          uv pip install --python .minimum --no-deps .
+
+      - name: Test
+        run: .minimum/bin/python -m pytest
+
+  # Known vulnerabilities in the locked dependencies, runtime and development.
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+
+      - name: Audit the lock file
+        run: uv audit --locked --preview-features audit-command

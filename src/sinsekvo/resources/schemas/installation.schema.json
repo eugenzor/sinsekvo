@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "ManifestEntry": {
+      "additionalProperties": false,
+      "description": "One managed file.",
+      "properties": {
+        "adapter": {
+          "title": "Adapter",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "skill",
+            "agent",
+            "command"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "adapter",
+        "kind",
+        "name",
+        "version",
+        "path",
+        "digest"
+      ],
+      "title": "ManifestEntry",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The content of ``sinsekvo/.installation.json``.",
+  "properties": {
+    "adapters": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Adapters",
+      "type": "array"
+    },
+    "assets": {
+      "items": {
+        "$ref": "#/$defs/ManifestEntry"
+      },
+      "title": "Assets",
+      "type": "array"
+    },
+    "configDigest": {
+      "title": "Configdigest",
+      "type": "string"
+    },
+    "packageVersion": {
+      "title": "Packageversion",
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "packageVersion",
+    "configDigest",
+    "adapters",
+    "assets"
+  ],
+  "title": "sinsekvo/.installation.json",
+  "type": "object"
+}

@@ -26,7 +26,8 @@ def test_unparseable_version_quotes_the_output(text: str) -> None:
         Version.parse(text)
 
     assert raised.value.code == "openspec.version_unreadable"
-    assert repr(text.strip()) in raised.value.message
+    assert raised.value.detail == repr(text.strip())
+    assert repr(text.strip()) not in raised.value.message
 
 
 def test_matrix_values() -> None:

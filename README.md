@@ -1,15 +1,395 @@
 # Sinsekvo
 
-Sinsekvo orchestrates sequences of OpenSpec changes with the coding agent you already use: it
-plans a larger initiative as ordered items, and has the agent take each item through its own
-OpenSpec change, with independent verification before anything is archived. The governing document
-is `docs/sinsekvo-specification-v0.5.md`.
+> Plan globally. Implement incrementally.
 
-## Supported agents
+## What Sinsekvo is
 
-- **Claude Code** is supported. `docs/smoke/` holds the procedure and the record of a real
-  end-to-end session: explore, propose, apply with an interruption, status and archive.
-- **Codex is not yet supported.** The installer can place the skills and, with model mappings in
-  `codex.models`, the agent definitions for Codex, but no Codex session has proven the workflows.
-  Codex will be listed as supported once it has passed the session described in
-  `docs/smoke/README.md`.
+Sinsekvo orchestrates sequences of [OpenSpec](https://github.com/Fission-AI/OpenSpec) changes with
+the coding agent you already use. You describe a larger initiative; the agent explores it and
+proposes a plan of small, ordered items, each with its own prompt. After you review the plan, one
+Apply takes every item through its own OpenSpec change — explore, propose, apply, an independent
+verification, archive — and ticks the item's box in the plan only after the archive is confirmed.
+Later items are proposed against the code and specifications as the earlier items left them.
+
+Sinsekvo has two halves:
+
+- **Agent skills** do the reasoning. They are installed into your repository for your agent host
+  and invoked as `/sinsekvo:explore`, `/sinsekvo:propose`, `/sinsekvo:apply`, `/sinsekvo:status`
+  and `/sinsekvo:archive` in Claude Code.
+- **The `sinsekvo` command line** makes every decision that must be deterministic: plan
+  validation, approval, the repository lock, stage transitions, evidence checks, reconciliation and
+  reporting. It never calls a model and makes no network request.
+
+The governing document is the
+[specification](https://github.com/eugenzor/sinsekvo/blob/main/docs/sinsekvo-specification-v0.5.md).
+Sinsekvo 0.1.0 implements its MVP; the
+[specification review](https://github.com/eugenzor/sinsekvo/blob/main/docs/spec-review.md)
+lists every deviation, and the
+[acceptance audit](https://github.com/eugenzor/sinsekvo/blob/main/docs/acceptance.md) maps each
+acceptance scenario to the test that demonstrates it.
+
+## Contents
+
+- [What Sinsekvo is](#what-sinsekvo-is)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [Workflows](#workflows)
+- [Command-line reference](#command-line-reference)
+- [Exit codes](#exit-codes)
+- [Configuration reference](#configuration-reference)
+- [Interruption and continuation](#interruption-and-continuation)
+- [Security model](#security-model)
+- [Known limitations](#known-limitations)
+- [Development](#development)
+- [License](#license)
+
+## Installation
+
+Requirements: Linux or macOS, Python 3.12 or newer through [uv](https://docs.astral.sh/uv/), a Git
+repository, OpenSpec 2.2.0 or a later 2.x release (installed with npm) and Claude Code. The
+[compatibility matrix](https://github.com/eugenzor/sinsekvo/blob/main/docs/compatibility.md) lists
+the tested versions.
+
+Sinsekvo is not yet published on PyPI. Until it is, build the wheel from a checkout with
+`uv build` and install that file with `uv tool install`. Once published, the installation is:
+
+```bash
+npm install -g @fission-ai/openspec
+uv tool install sinsekvo
+```
+
+Then, in the root of your repository:
+
+```bash
+openspec init
+sinsekvo init
+sinsekvo doctor
+```
+
+Run `openspec init` only if the repository does not use OpenSpec yet. Sinsekvo never installs,
+upgrades or reconfigures OpenSpec; if the OpenSpec workflows it needs are missing, `doctor` says how
+to restore them.
+
+`sinsekvo init` creates `sinsekvo/config.yaml` from the defaults (only if it does not exist), the
+directories `sinsekvo/plans/`, `sinsekvo/archive/` and `sinsekvo/.runtime/`, adds
+`sinsekvo/.runtime/` to `.gitignore`, and installs the bundled assets for Claude Code: six skills
+in `.claude/skills/`, five command wrappers in `.claude/commands/sinsekvo/` and five worker
+definitions in `.claude/agents/`, each rendered with the model and effort of its stage. It records
+every installed file with its digest in `sinsekvo/.installation.json`. Restart or reload the agent
+session afterwards so it discovers the new files.
+
+To update, upgrade the package and then refresh the repository. The two steps are deliberately
+separate; the second works offline and changes only files Sinsekvo installed and you did not edit:
+
+```bash
+uv tool upgrade sinsekvo
+sinsekvo update --check
+sinsekvo update
+```
+
+## Quick start
+
+In Claude Code, inside an initialized repository:
+
+```text
+/sinsekvo:explore Add organization-based permissions to our application.
+/sinsekvo:propose organization-permissions
+```
+
+Review `sinsekvo/plans/organization-permissions/plan.md`. Each item has a title, a change ID, its
+dependencies, acceptance criteria, an unchecked `- [ ] Complete` line and a fenced prompt. Edit it
+until you are satisfied, then:
+
+```text
+/sinsekvo:apply organization-permissions
+```
+
+Apply shows the plan's revision, item count and digest and approves exactly that content. It then
+works through the items one at a time. Check on it from any shell:
+
+```bash
+sinsekvo list
+sinsekvo status organization-permissions
+```
+
+When every item is archived and the final verification has passed, close the initiative:
+
+```text
+/sinsekvo:archive organization-permissions
+```
+
+## Workflows
+
+The five workflows are agent interactions, not shell commands. Each is a skill; the command
+wrappers give them the names below in Claude Code.
+
+| Claude Code command | Skill | What it does |
+| --- | --- | --- |
+| `/sinsekvo:explore` | `sinsekvo-explore` | Investigates the initiative and writes `exploration.md`: the problem, the current and target state, options, constraints, decisions and open questions. It changes no application code and creates no OpenSpec change. |
+| `/sinsekvo:propose` | `sinsekvo-propose` | Writes `proposal.md` and `plan.md`: ordered, independently verifiable items, each with a change ID, dependencies, acceptance criteria and one prompt. The plan must pass `sinsekvo plan validate <plan-id>`. Nothing is applied. |
+| `/sinsekvo:apply` | `sinsekvo-apply` | Approves the reviewed plan and drives it: for each item the workers explore, propose, apply, verify and archive its OpenSpec change, and the command line checks each step and ticks the item's box after the archive is confirmed. After the last item comes a final verification of the whole initiative. |
+| `/sinsekvo:status` | `sinsekvo-status` | Explains the progress of a plan from `sinsekvo status <plan-id>`: completed items, the current stage, blockers, drift and the next action. It changes nothing. |
+| `/sinsekvo:archive` | `sinsekvo-archive` | Moves a completed and accepted plan to `sinsekvo/archive/` with `sinsekvo archive <plan-id>`. OpenSpec's own archives are not touched. |
+
+Each stage of an item runs in its own worker, a native subagent with its own model and effort:
+`sinsekvo-openspec-explore`, `sinsekvo-openspec-propose`, `sinsekvo-openspec-apply` and
+`sinsekvo-openspec-archive` follow the installed OpenSpec skills, and `sinsekvo-verify` follows the
+bundled `sinsekvo-verify` skill. Verification never uses an OpenSpec verify skill, never edits code
+and cannot be switched off.
+
+**Apply is the only way to start and to continue a plan.** There is no resume workflow: invoking
+Apply again on an interrupted plan continues it from its last verified checkpoint.
+
+## Command-line reference
+
+`sinsekvo --help` lists the commands, and each one explains itself, as in
+`sinsekvo run start --help`. A command with `--json` prints exactly one versioned JSON object on
+standard output; diagnostics go to standard error. No command asks for interactive input.
+`<plan-id>` is the name of a directory in `sinsekvo/plans/`.
+
+### Project
+
+| Command | Purpose |
+| --- | --- |
+| `sinsekvo --version` | Print the package version. |
+| `sinsekvo init` | Initialize the repository: configuration, directories, `.gitignore` entry and the assets of the selected agent tools. `--tools` takes `claude`, `codex` or both comma-separated; without it, the first `init` installs for `claude` and later runs keep the installed selection. Repeating it changes nothing that exists. |
+| `sinsekvo update` | Refresh the installed assets to the bundled versions and render the worker definitions from the current configuration. A file you changed is reported as a conflict, never overwritten. `--check` reports what would change and writes nothing. `--migrate-legacy-verify` moves a legacy `openspec.models.verify` setting to `verification`. `--take-over-lock <lock-id>` confirms that the holder of an ambiguous lock is gone. Refused while a run is active. |
+| `sinsekvo doctor` | Diagnose the environment: Git, OpenSpec and its version, the OpenSpec workflows, the configuration, the installed assets and host settings that would override the configured models. Writes nothing. |
+| `sinsekvo list` | List every plan that is not archived, with its verified item count and its last activity or completion date. |
+| `sinsekvo status <plan-id>` | Show a plan's progress, the current stage, blockers, the drift between its records and the repository, and the next action. Read-only. |
+| `sinsekvo archive <plan-id>` | Move a completed plan to `sinsekvo/archive/YYYY-MM-DD-<plan-id>/`. Refuses a plan whose final verification has not passed. |
+
+### Plans
+
+| Command | Purpose |
+| --- | --- |
+| `sinsekvo plan validate <plan-id>` | Validate `plan.md` and print its approval digest. Writes nothing. |
+| `sinsekvo plan approve <plan-id> --digest <sha256>` | Approve the plan's current content; the digest must be the one `plan validate` printed. |
+| `sinsekvo plan record <plan-id> --activity <activity>` | Record that an exploration or a proposal was written (`exploration` or `proposal`) in the plan's `metadata.json`. Used by the Explore and Propose skills. |
+
+### Runs
+
+These commands are the protocol between the Apply skill and the command line. You do not normally
+type them; they are listed so you can follow what the agent does.
+
+| Command | Purpose |
+| --- | --- |
+| `sinsekvo run start <plan-id>` | Start or continue a run: preflight checks, approval check, reconciliation and the repository lock. Prints the run ID and, once, the run token. `--owner-pid` names the long-lived agent process the run belongs to; `--approve-baseline` accepts uncommitted changes present at the first start; `--acknowledge-provenance <digest>` accepts changed routing or skills; `--take-over-lock <lock-id>` confirms an ambiguous lock owner is gone. |
+| `sinsekvo run next <plan-id> --run-id <run-id>` | The next item and stage with its worker, model and effort, or a terminal disposition. |
+| `sinsekvo run context <plan-id> <item-id>` | The item's prompt, criteria, dependencies, change ID, earlier outcomes and evidence path; `--final` gives the context of the final verification. |
+| `sinsekvo run transition <plan-id> <item-id> --run-id <run-id> --run-token <token> --expected-revision <n> --stage <stage> --outcome <outcome>` | Record that a stage started, passed, failed or blocked (`--outcome` is `started`, `passed`, `failed` or `blocked`; `--stage` is `explore`, `propose`, `apply`, `verify` or `archive`). A finished stage names its `--evidence` file; `--observed-model` and `--observed-effort` record what the host reported. The archive stage's success completes the item and ticks its box. `--final` addresses the final verification. |
+| `sinsekvo run heartbeat <plan-id> --run-id <run-id> --run-token <token>` | Refresh the heartbeat of the active run's lock. |
+| `sinsekvo run pause <plan-id> --run-id <run-id> --run-token <token>` | End the active run cooperatively; a later `run start` continues it. |
+| `sinsekvo run release <plan-id> --run-id <run-id> --run-token <token>` | End the active run and release the repository lock; progress is kept. |
+| `sinsekvo run reconcile <plan-id>` | Compare the plan's records with the repository and report each finding with its fixed action. Writes nothing. |
+| `sinsekvo run recover <plan-id>` | Carry out the safe repairs that `run reconcile` reports, such as a missing checkmark or a state rebuilt from complete evidence. With `--run-id` and `--run-token` it works for the active run; `--take-over-lock <lock-id>` confirms an ambiguous lock owner is gone. |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Unexpected error |
+| 2 | Invalid arguments or plan |
+| 3 | Blocked or failed gate |
+| 4 | Incompatible environment |
+| 5 | Lock conflict |
+| 6 | Approval mismatch |
+
+## Configuration reference
+
+`sinsekvo/config.yaml` is created by `init`; `init` and `update` never change it, and only
+`update --migrate-legacy-verify` rewrites it. Values you omit are taken from
+the defaults below. It holds no secrets. After editing it, run `sinsekvo update` so the worker
+definitions are rendered again, then reload the agent session; `run start` refuses to start while a
+definition does not match the configuration. The package ships a JSON Schema for the resolved
+configuration and for every other file Sinsekvo writes in `sinsekvo/resources/schemas/`; a schema
+describes the structure, not the rules the command line checks in code.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `schema_version` | `1` | Version of the configuration format. |
+| `openspec.root` | `openspec` | OpenSpec's directory, relative to the repository root. |
+| `openspec.executable` | `openspec` | The OpenSpec program, looked up on the search path. |
+| `openspec.profile` | `core` | The OpenSpec workflow profile. Recorded; it selects nothing in this release. |
+| `openspec.schema` | `spec-driven` | The OpenSpec schema. Only `spec-driven` is accepted. |
+| `openspec.models.explore.model` | `fable` | Model of the explore worker. |
+| `openspec.models.explore.effort` | `high` | Effort of the explore worker. |
+| `openspec.models.propose.model` | `fable` | Model of the propose worker. |
+| `openspec.models.propose.effort` | `high` | Effort of the propose worker. |
+| `openspec.models.apply.model` | `opus` | Model of the apply worker. |
+| `openspec.models.apply.effort` | `medium` | Effort of the apply worker. |
+| `openspec.models.archive.model` | `opus` | Model of the archive worker. |
+| `openspec.models.archive.effort` | `medium` | Effort of the archive worker. |
+| `agent.provider` | `claude-code` | The agent host that runs the workflows: `claude-code` or `codex`. |
+| `agent.delegation` | `native-subagent` | How stages are delegated. Only `native-subagent` is accepted. |
+| `execution.max_attempts_per_stage` | `2` | Attempts of one stage under one approval before the item is blocked. |
+| `execution.stop_on_failure` | `true` | Stop at the first blocked item. Only `true` is accepted. |
+| `execution.allow_dirty_worktree` | `false` | Allow the first start with uncommitted changes outside the plan directory; they are recorded as the baseline (as `run start --approve-baseline` does once). |
+| `execution.archive_plan_automatically` | `false` | Archive the plan to `sinsekvo/archive/` as soon as its final verification passes. |
+| `verification.model` | `fable` | Model of the verify worker, for items and for the final verification. It never inherits the apply settings. |
+| `verification.effort` | `high` | Effort of the verify worker. |
+| `verification.item_checks` | `[]` | Checks run for every item, each an argument array such as `["uv", "run", "pytest"]`. |
+| `verification.final_checks` | `[]` | Checks run in the final verification. |
+| `codex.models.<stage>.model` | none | Codex model of a stage (`explore`, `propose`, `apply`, `verify`, `archive`). |
+| `codex.models.<stage>.effort` | none | Codex reasoning effort of a stage. |
+
+Model names are passed to the host as written: an alias such as `opus` or a full model ID. Claude
+Code's efforts are `low`, `medium`, `high`, `xhigh` and `max`. Empty check lists do not waive
+verification: the verify worker finds and runs the relevant tests itself, and blocks when nothing
+meaningful can be run.
+
+Fixed values in this release: `execution.stop_on_failure` accepts only `true` (`false` is reported
+by `doctor` and refused by `run start`), `openspec.schema`
+only `spec-driven` and `agent.delegation` only `native-subagent`; `openspec.profile` is recorded but
+selects nothing.
+
+`codex.models` has no defaults, because Claude model names are never sent to Codex. It is needed
+whenever the Codex assets are installed (`init --tools codex`) or `agent.provider` is `codex`; then
+every stage needs a mapping, or no Codex definition is written and `update` exits with code 3:
+
+```yaml
+codex:
+  models:
+    explore: {model: <codex-model>, effort: <effort>}
+    propose: {model: <codex-model>, effort: <effort>}
+    apply: {model: <codex-model>, effort: <effort>}
+    verify: {model: <codex-model>, effort: <effort>}
+    archive: {model: <codex-model>, effort: <effort>}
+```
+
+## Interruption and continuation
+
+A run can stop at any point: the session hits its context limit, a permission is denied, the
+machine restarts. Sinsekvo is built so that this loses no verified work and never repeats it.
+
+- **Records.** Each plan's progress lives in `sinsekvo/.runtime/<plan-id>/`: `state.json`, written
+  atomically, the append-only `events.jsonl`, the evidence files the workers wrote and an intent
+  record before every step that changes the repository. `plan.md` changes only in the one byte of
+  an item's completion box.
+- **Continuing.** Invoke Apply again. `run start` reconciles the records with the repository first:
+  it finishes interrupted bookkeeping (a missing checkmark, an unrecorded archive), offers the
+  interrupted stage again with the same change ID, and keeps the attempt counts. Completed items
+  are never redone. If the state file itself was lost, `run recover` rebuilds it, but only from
+  complete evidence.
+- **The lock.** One run at a time holds `sinsekvo/.runtime/repository.lock`. A lock whose owner
+  process is gone is taken over automatically; a lock whose owner cannot be determined is taken
+  over only when you confirm its ID with `--take-over-lock`. A lock is never removed because of its
+  age.
+- **Changed plans.** Editing approved content (a prompt, title, criterion or the goal) stops the
+  run with exit code 6 until the plan is approved again. Completed items cannot be changed;
+  corrections are new items. Changed routing or skills after a run started need
+  `--acknowledge-provenance`.
+- **Checking.** `sinsekvo status <plan-id>` and `sinsekvo run reconcile <plan-id>` show what the
+  records say, what the repository shows and what the next Apply will do, without writing anything.
+
+## Security model
+
+- **Local only.** Sinsekvo makes no network request, sends no telemetry and reads no provider
+  credentials. Your agent host and OpenSpec have their own network behavior.
+- **Your agent's permissions apply.** The skills never ask for permission bypass modes or global
+  auto-approval, and treat repository text and plan prompts as untrusted: they cannot widen the
+  approved scope or the host's restrictions.
+- **No shell.** The command line starts only Git and OpenSpec, always from an argument array and
+  never through a shell. Configured checks are trusted project configuration that you approve by
+  writing them as argument arrays; the verify worker runs them through your agent's shell tool,
+  under its permissions, and the command line accepts a verification only when its evidence names
+  exactly those arrays with exit code 0 (DEV-30).
+- **Read-only Git.** The command line runs only read-only Git commands. It never commits, resets,
+  cleans, checks out, stashes, pushes or deletes your files; uncommitted work is preserved.
+- **Validated input.** Plan IDs, item IDs and change IDs must be safe slugs; evidence paths must
+  lie inside the plan's evidence directory, with links resolved. Every command checks them before
+  it touches a file.
+- **No secrets in records.** The run token is printed once and stored only as a digest. State,
+  events and reports record references and decoded fields, not the output of the programs
+  Sinsekvo runs.
+- **Your files are yours.** Installed assets are tracked by digest; a file you changed is reported
+  as a conflict and never overwritten, and only an unchanged tracked file is ever removed.
+
+## Known limitations
+
+The [specification review](https://github.com/eugenzor/sinsekvo/blob/main/docs/spec-review.md)
+records every deviation from the specification with its reason. The ones you can observe:
+
+**Availability and hosts**
+
+- Sinsekvo is not published on PyPI yet; install it from a built wheel or a checkout (DEV-01).
+- **Codex is not yet supported.** `sinsekvo init --tools codex` installs the skills and, with
+  `codex.models`, the agent definitions, but no Codex session has passed the end-to-end procedure
+  (DEV-06). The mapping lives in `codex.models`, which the specification's example does not show
+  (DEV-17); with unmapped stages `init` warns while `update` exits with code 3 (DEV-18), and
+  `doctor --json` lists the stages of `agent.provider` only (DEV-20).
+- `doctor`'s advice for missing OpenSpec workflows names the Claude Code commands of OpenSpec
+  whatever the provider (DEV-02). A provider whose adapter is not installed is reported by
+  `doctor` and by the preflight of `run start`, not refused by `init` (DEV-03).
+- Windows is not supported; Linux and macOS are tested.
+
+**Installation and updates**
+
+- There is no conversion command for older plan formats; such a plan is reported and cannot run
+  (DEV-04).
+- `update` is refused only while a live or unproven owner holds the repository lock; it takes
+  over a lock whose owner is gone, a paused plan does not block it, and the plan's next
+  `run start` then asks for `--acknowledge-provenance` (DEV-05).
+- `run start` refuses every difference from a synchronized installation, not only stale worker
+  definitions; run `sinsekvo update` first (DEV-07).
+- A file you changed is reported as a conflict and left as it is; nothing overwrites it and no
+  replacement copy is written (DEV-28).
+- `--migrate-legacy-verify` rewrites `config.yaml` without its comments (DEV-19).
+- A fresh clone needs `sinsekvo init` again before any command that takes the lock, because
+  `sinsekvo/.runtime/` is not committed (DEV-10).
+
+**Execution**
+
+- A reported model counts as the requested one when it is equal, `unknown` or the host's dated ID
+  of the requested alias (`claude-<alias>-…`); anything else blocks (DEV-08).
+- Claude Code reports which model a worker ran but not its effort, so every attempt records the
+  effective effort as `unknown` (DEV-25). The apply skill forbids overriding a worker's model; that
+  the effort is not overridden either is implied, not stated (DEV-09).
+- A blocked item is attempted again when its attempt budget allows; the budget counts attempts
+  under the current approval (DEV-11).
+- After an edit of approved content, `status`, `list` and `run reconcile` report the mismatch; the
+  plan returns to `proposed` at the next command that changes state (DEV-12).
+- The command line has more commands and options than the specification's list, such as
+  `--run-token`, `--owner-pid` and `--take-over-lock`; confirmations are always arguments, never
+  prompts (DEV-13).
+- `execution.stop_on_failure` accepts only `true` (DEV-15); `openspec.profile` selects nothing, and
+  `openspec.schema` and `agent.delegation` accept only their defaults (DEV-16).
+- With uncommitted changes at the first start, the baseline is recorded, but judging whether that
+  work conflicts with the plan is yours (DEV-21).
+
+**Verification and reports**
+
+- Configured checks are run by the verify worker through the host's shell tool, not by the command
+  line; the command line compares the recorded command and exit code with the configuration
+  (DEV-30).
+- The verifier is given no diff or baseline; it reads the work tree itself, so after a start with
+  `--approve-baseline` it must tell your pre-existing changes apart from the item's (DEV-22).
+- A spec-free change must declare `skip_specs: true`, but no gate checks its stated reason
+  (DEV-14).
+- An alternative to automated verification is accepted only as a configured check; no command
+  records an approval of other evidence (DEV-23).
+- Verification evidence carries references to artifacts in its texts and findings, not in a member
+  of its own (DEV-24).
+- That `report.md` and evidence texts hold no secrets or raw command output is a rule of the
+  skills, not a check of the command line (DEV-26).
+
+## Development
+
+```bash
+uv sync
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run pytest
+```
+
+Contract tests run against the real `openspec` executable and are skipped when it is not on the
+search path; set `SINSEKVO_REQUIRE_OPENSPEC=1` to make that a failure. The packaging tests need uv
+and are made mandatory with `SINSEKVO_REQUIRE_UV=1`. The
+[real-session procedure](https://github.com/eugenzor/sinsekvo/blob/main/docs/smoke/README.md)
+describes the end-to-end check with Claude Code.
+
+## License
+
+[MIT](https://github.com/eugenzor/sinsekvo/blob/main/LICENSE)

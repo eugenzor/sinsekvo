@@ -16,6 +16,10 @@ Sinsekvo is a Python CLI that orchestrates sequences of OpenSpec changes. The go
 | Contract tests against the real OpenSpec only | `uv run pytest -m contract` |
 | Build the wheel and sdist | `uv build` |
 | Real agent session (consumes model usage) | `uv run python -m tests.smoke run --workdir <dir outside this repository>` |
+| Packaging tests, including the clean-environment install (load nvm first) | `SINSEKVO_REQUIRE_OPENSPEC=1 SINSEKVO_REQUIRE_UV=1 uv run pytest -m packaging` |
+| Performance tests on 300-item plans | `uv run pytest -m performance` |
+| Regenerate the bundled JSON Schemas | `uv run python -m tests.fixtures.schemas` |
+| Dependency audit | `uv audit --locked --preview-features audit-command` |
 
 The four quality gates are lint, formatting, type check and test. All four must pass before a change is finished.
 
@@ -28,7 +32,14 @@ Contract tests run the adapter against the real `openspec` executable. They are 
 SINSEKVO_REQUIRE_OPENSPEC=1 uv run pytest
 ```
 
-CI sets `SINSEKVO_REQUIRE_OPENSPEC=1` and installs the OpenSpec release pinned in `.github/workflows/ci.yml`. That release must be listed in `TESTED_RELEASES` in `src/sinsekvo/openspec/compat.py`; a test enforces this.
+The packaging tests, among them the clean-environment install of the built wheel, need `uv`; `SINSEKVO_REQUIRE_UV=1` turns its absence into a failure. Before finishing a change, run with both variables set:
+
+```bash
+. ~/.nvm/nvm.sh
+SINSEKVO_REQUIRE_OPENSPEC=1 SINSEKVO_REQUIRE_UV=1 uv run pytest
+```
+
+CI sets both variables and installs the OpenSpec release pinned in `.github/workflows/ci.yml`; the `openspec-releases` job installs every other release. The releases CI installs must equal `TESTED_RELEASES` in `src/sinsekvo/openspec/compat.py`; a test enforces this.
 
 ## Code conventions
 
@@ -97,6 +108,17 @@ CI sets `SINSEKVO_REQUIRE_OPENSPEC=1` and installs the OpenSpec release pinned i
 - Tests are type-checked in strict mode like the source.
 - The plan fixtures in `tests/fixtures/plans/` are compared byte for byte and are excluded from ruff. `tests/fixtures/plans.py` renders plans for tests that need other sizes, line endings or checkbox states.
 - `tests/smoke/` is not collected by pytest; its deterministic parts are tested by `tests/unit/test_smoke_*.py` on the synthetic sessions of `tests/fixtures/sessions.py`.
+
+## Release conventions
+
+- Documents that state facts about the code are checked against it (`tests/fixtures/documents.py`, `tests/unit/test_documentation.py`): every command and option the README names must exist and every command must have a row in its reference; its exit code table must list exactly the codes of `ExitCode` with the meanings of section 10; its configuration reference must name every key of `resources/templates/config.yaml` with its default; and `docs/compatibility.md` must agree with `openspec/compat.py`, the Python classifiers, the operating systems of the CI matrix and the stored session summary. A new command, exit code, configuration key or tested release changes the document in the same change; the checks do not prove the prose around them.
+- `docs/acceptance.md` maps every AC of section 16 to tests or stored record checks; `tests/unit/test_acceptance_audit.py` fails when a referenced test is renamed or removed. Rename a test together with its row.
+- `docs/spec-review.md` has a row for every numbered section of the specification and lists each deviation with its reason; a user-visible deviation is also named among the README's known limitations (`tests/unit/test_spec_review.py`).
+- `docs/sinsekvo-specification-v0.5.md` differs from its reviewed text only in its status row; a change that edits it updates `SPECIFICATION_DIGEST` in `tests/fixtures/documents.py`.
+- The JSON Schemas in `resources/schemas/` are generated from the models by `python -m tests.fixtures.schemas`; regenerate them with every change of a persisted model and after a Pydantic upgrade in `uv.lock` (`tests/unit/test_schemas.py` compares the bytes only with the locked Pydantic, the members always).
+- The declared dependency minimums are tested by the `minimum-dependencies` CI job; raise a minimum when the code needs a newer release. `uv.lock` has no known vulnerability (`audit` job); `docs/release.md` records the audit and any advisory that does not apply.
+- `tests/unit/test_security_static.py` allows process starts only in `core/process.py`, no shell, no dynamic evaluation and no network client; `tests/integration/test_no_network.py` runs every command under a network guard and must be extended when a command is added, as must `tests/integration/test_entry_points.py` for a command with a plan or item ID.
+- Nothing in the repository uploads, tags, pushes or releases; `docs/release.md` lists the owner's steps.
 
 ## Rules
 

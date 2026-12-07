@@ -9,13 +9,21 @@ the complete response of any command, and every invocation is appended to
 ``FAKE_OPENSPEC_ACTOR``, which a simulated agent sets so that tests can tell
 its invocations from Sinsekvo's own.
 
+With ``noise`` set in the scenario, every call also prints that marker on
+standard error, and a failing call adds it as a member beside the members of
+its JSON document (or as a line after its text) and is appended to
+``<state-dir>/noisy-failures.jsonl``. Tests use it to show that Sinsekvo
+stores no output of the programs it runs. It is off by default.
+
 ``new change`` and ``archive`` mutate the tree like the real commands:
 archive merges the delta specifications into ``openspec/specs/`` the way
 OpenSpec 2.2.0 does and moves the change directory unchanged into the
 archive.
 """
 
+import contextlib
 import datetime
+import io
 import json
 import os
 import re
@@ -494,11 +502,7 @@ def _dispatch(args: list[str], scenario: dict[str, Any]) -> int:
     return 1
 
 
-def main(argv: list[str]) -> int:
-    state_dir = Path(argv[1])
-    args = argv[2:]
-    scenario = _load_scenario(state_dir)
-    _record(state_dir, args)
+def _respond(args: list[str], scenario: dict[str, Any]) -> int:
     for override in scenario.get("overrides", []):
         match = override["match"]
         if args[: len(match)] == match:
@@ -507,6 +511,40 @@ def main(argv: list[str]) -> int:
             sys.stderr.write(override.get("stderr", ""))
             return int(override.get("exit_code", 0))
     return _dispatch(args, scenario)
+
+
+def _noisy(state_dir: Path, args: list[str], scenario: dict[str, Any], noise: str) -> int:
+    """Respond with ``noise`` on standard error and beside the output of a failing call."""
+    captured = io.StringIO()
+    with contextlib.redirect_stdout(captured):
+        code = _respond(args, scenario)
+    output = captured.getvalue()
+    sys.stderr.write(noise + "\n")
+    if code != 0:
+        try:
+            document = json.loads(output)
+        except json.JSONDecodeError:
+            document = None
+        if isinstance(document, dict):
+            output = json.dumps({**document, "noise": noise}, indent=2) + "\n"
+        else:
+            output += noise + "\n"
+        entry = {"argv": args, "actor": os.environ.get(ACTOR_VARIABLE), "exitCode": code}
+        with (state_dir / "noisy-failures.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(entry) + "\n")
+    sys.stdout.write(output)
+    return code
+
+
+def main(argv: list[str]) -> int:
+    state_dir = Path(argv[1])
+    args = argv[2:]
+    scenario = _load_scenario(state_dir)
+    _record(state_dir, args)
+    noise = scenario.get("noise")
+    if isinstance(noise, str):
+        return _noisy(state_dir, args, scenario, noise)
+    return _respond(args, scenario)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from sinsekvo.core.clock import utc_now
 from sinsekvo.core.paths import ProjectLayout
 from sinsekvo.persistence.lock import acquire, new_run_credentials
 from sinsekvo.persistence.state import Attempt, PlanState, Provenance
+from tests.fixtures.agent import SimulatedAgent, prepare
 from tests.fixtures.cli import CliResult, run_cli
 from tests.fixtures.engine import (
     approve,
@@ -17,10 +18,13 @@ from tests.fixtures.engine import (
     state_of,
     write_demo_plan,
 )
+from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plan_corpus import invalid_plan
 from tests.fixtures.plans import ItemSpec, chained_items, write_plan
+from tests.fixtures.reconciling import complete_through
 from tests.fixtures.repos import add_change, snapshot_tree
 from tests.fixtures.runtime import DIGEST, edit_state, mark_completed, runtime_snapshot
+from tests.fixtures.snapshots import content_snapshot
 
 RUNTIME = "sinsekvo/.runtime/demo"
 
@@ -457,3 +461,80 @@ def test_new_item_before_a_started_item_is_refused(initialized_repo: Path) -> No
     assert result.json()["error"]["code"] == "approval.item_before_started"
     assert "`002`" in result.stderr
     assert runtime_snapshot(initialized_repo) == before
+
+
+# A missing state over existing runtime records
+
+
+def _lose_state_after_work(repo: Path, fake: FakeOpenSpec) -> SimulatedAgent:
+    agent = prepare(repo, fake)
+    complete_through(agent, "001")
+    assert agent.pause().returncode == 0
+    (repo / RUNTIME / "state.json").unlink()
+    return agent
+
+
+def test_approval_over_runtime_records_is_refused(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    _lose_state_after_work(initialized_repo, fake_openspec)
+    runtime = initialized_repo / RUNTIME
+    before = content_snapshot(runtime)
+    digest = events_of(initialized_repo)[0]["data"]["digest"]
+
+    result = _approve(initialized_repo, digest)
+
+    assert result.returncode == 3, result.stderr
+    error = result.json()["error"]
+    assert error["code"] == "state.missing"
+    assert "sinsekvo run recover demo" in error["remediation"]
+    assert not (runtime / "state.json").exists()
+    assert content_snapshot(runtime) == before
+    assert not lock_path(initialized_repo).exists()
+
+
+@pytest.mark.parametrize(
+    "record", ["events.jsonl", "evidence/item-001-explore-1.json", "intents/x"]
+)
+def test_any_single_runtime_record_refuses_approval(initialized_repo: Path, record: str) -> None:
+    write_demo_plan(initialized_repo)
+    runtime = initialized_repo / RUNTIME
+    (runtime / record).parent.mkdir(parents=True, exist_ok=True)
+    (runtime / record).write_bytes(b"{}\n")
+    before = content_snapshot(runtime)
+
+    result = _approve(initialized_repo, digest_of(initialized_repo))
+
+    assert (result.returncode, result.json()["error"]["code"]) == (3, "state.missing")
+    assert content_snapshot(runtime) == before
+
+
+def test_approval_after_recovery_continues_the_revision(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _lose_state_after_work(initialized_repo, fake_openspec)
+    approved = events_of(initialized_repo)[0]["data"]["digest"]
+    recovered = agent.cli("run", "recover", "demo", "--json")
+    assert recovered.returncode == 0, recovered.stderr
+    rebuilt = state_of(initialized_repo)["stateRevision"]
+
+    result = _approve(initialized_repo, approved)
+
+    assert result.returncode == 0, result.stderr
+    document = result.json()
+    assert (document["changed"], document["stateRevision"]) == (False, rebuilt)
+    assert document["approval"]["digest"] == approved
+    assert state_of(initialized_repo)["stateRevision"] == rebuilt
+
+
+def test_empty_runtime_directory_allows_the_first_approval(initialized_repo: Path) -> None:
+    write_demo_plan(initialized_repo)
+    runtime = initialized_repo / RUNTIME
+    for directory in (runtime / "evidence", runtime / "intents"):
+        directory.mkdir(parents=True)
+    (runtime / "events.jsonl").write_bytes(b"")
+
+    result = _approve(initialized_repo, digest_of(initialized_repo))
+
+    assert result.returncode == 0, result.stderr
+    assert (result.json()["changed"], result.json()["stateRevision"]) == (True, 1)

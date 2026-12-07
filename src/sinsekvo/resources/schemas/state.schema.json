@@ -1,0 +1,981 @@
+{
+  "$defs": {
+    "Approval": {
+      "additionalProperties": false,
+      "description": "One recorded approval of a plan revision.",
+      "properties": {
+        "algorithm": {
+          "const": "sha256",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "approvedAt": {
+          "title": "Approvedat",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "digestVersion": {
+          "minimum": 1,
+          "title": "Digestversion",
+          "type": "integer"
+        },
+        "planRevision": {
+          "minimum": 1,
+          "title": "Planrevision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "planRevision",
+        "digest",
+        "algorithm",
+        "digestVersion",
+        "approvedAt"
+      ],
+      "title": "Approval",
+      "type": "object"
+    },
+    "ArchiveRecord": {
+      "additionalProperties": false,
+      "description": "Where the initiative was archived and when.",
+      "properties": {
+        "archivedAt": {
+          "title": "Archivedat",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "archivedAt"
+      ],
+      "title": "ArchiveRecord",
+      "type": "object"
+    },
+    "Attempt": {
+      "additionalProperties": false,
+      "description": "One attempt of a stage; ``result`` is ``open`` until it is closed.",
+      "properties": {
+        "approvalDigest": {
+          "title": "Approvaldigest",
+          "type": "string"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "finishedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Finishedat"
+        },
+        "intent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Intent"
+        },
+        "number": {
+          "minimum": 1,
+          "title": "Number",
+          "type": "integer"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "result": {
+          "enum": [
+            "open",
+            "passed",
+            "failed",
+            "blocked",
+            "interrupted"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "runId": {
+          "title": "Runid",
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "startedAt": {
+          "title": "Startedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage",
+        "number",
+        "runId",
+        "approvalDigest",
+        "startedAt",
+        "finishedAt",
+        "result",
+        "reason",
+        "evidence",
+        "intent",
+        "provenance"
+      ],
+      "title": "Attempt",
+      "type": "object"
+    },
+    "Baseline": {
+      "additionalProperties": false,
+      "description": "The worktree as found at the first start; ``approved_by`` is set when it was dirty.",
+      "properties": {
+        "approvedBy": {
+          "anyOf": [
+            {
+              "enum": [
+                "flag",
+                "config"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Approvedby"
+        },
+        "clean": {
+          "title": "Clean",
+          "type": "boolean"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/BaselineEntry"
+          },
+          "title": "Entries",
+          "type": "array"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "recordedAt",
+        "clean",
+        "approvedBy",
+        "entries"
+      ],
+      "title": "Baseline",
+      "type": "object"
+    },
+    "BaselineEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "path"
+      ],
+      "title": "BaselineEntry",
+      "type": "object"
+    },
+    "Blocker": {
+      "additionalProperties": false,
+      "properties": {
+        "approvalDigest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Approvaldigest"
+        },
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive"
+          ],
+          "title": "Stage",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage",
+        "code",
+        "message",
+        "at",
+        "approvalDigest"
+      ],
+      "title": "Blocker",
+      "type": "object"
+    },
+    "Checkpoint": {
+      "additionalProperties": false,
+      "description": "The passed attempt of a stage.",
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "attempt",
+        "at",
+        "evidence"
+      ],
+      "title": "Checkpoint",
+      "type": "object"
+    },
+    "EvidenceRef": {
+      "additionalProperties": false,
+      "description": "An accepted evidence file: its repository-relative path and digest.",
+      "properties": {
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "digest"
+      ],
+      "title": "EvidenceRef",
+      "type": "object"
+    },
+    "FinalState": {
+      "additionalProperties": false,
+      "description": "The progress of the final verification stage.",
+      "properties": {
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/Attempt"
+          },
+          "title": "Attempts",
+          "type": "array"
+        },
+        "blocker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Blocker"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checkpoints": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Checkpoint"
+          },
+          "propertyNames": {
+            "enum": [
+              "explore",
+              "propose",
+              "apply",
+              "verify",
+              "archive"
+            ]
+          },
+          "title": "Checkpoints",
+          "type": "object"
+        },
+        "stage": {
+          "enum": [
+            "verify",
+            "done"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "blocked",
+            "completed"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "stage",
+        "attempts",
+        "checkpoints",
+        "blocker"
+      ],
+      "title": "FinalState",
+      "type": "object"
+    },
+    "Fingerprint": {
+      "additionalProperties": false,
+      "description": "The three parts of a fingerprint, as stored in state and evidence.",
+      "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Change"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "specs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Specs",
+          "type": "object"
+        },
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "source",
+        "change",
+        "specs"
+      ],
+      "title": "Fingerprint",
+      "type": "object"
+    },
+    "ItemState": {
+      "additionalProperties": false,
+      "description": "The progress of one plan item.",
+      "properties": {
+        "archivePath": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Archivepath"
+        },
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/Attempt"
+          },
+          "title": "Attempts",
+          "type": "array"
+        },
+        "blocker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Blocker"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changeId": {
+          "title": "Changeid",
+          "type": "string"
+        },
+        "changeOwned": {
+          "title": "Changeowned",
+          "type": "boolean"
+        },
+        "checkpoints": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Checkpoint"
+          },
+          "propertyNames": {
+            "enum": [
+              "explore",
+              "propose",
+              "apply",
+              "verify",
+              "archive"
+            ]
+          },
+          "title": "Checkpoints",
+          "type": "object"
+        },
+        "completedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Completedat"
+        },
+        "definitionDigest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Definitiondigest"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive",
+            "done"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "blocked",
+            "completed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verification"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "stage",
+        "changeId",
+        "changeOwned",
+        "attempts",
+        "checkpoints",
+        "verification",
+        "blocker",
+        "archivePath",
+        "completedAt",
+        "definitionDigest"
+      ],
+      "title": "ItemState",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Requested and observed execution settings of one attempt.",
+      "properties": {
+        "configDigest": {
+          "title": "Configdigest",
+          "type": "string"
+        },
+        "observedEffort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Observedeffort"
+        },
+        "observedModel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Observedmodel"
+        },
+        "requestedEffort": {
+          "title": "Requestedeffort",
+          "type": "string"
+        },
+        "requestedModel": {
+          "title": "Requestedmodel",
+          "type": "string"
+        },
+        "worker": {
+          "title": "Worker",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker",
+        "requestedModel",
+        "requestedEffort",
+        "observedModel",
+        "observedEffort",
+        "configDigest"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "Route": {
+      "additionalProperties": false,
+      "properties": {
+        "effort": {
+          "title": "Effort",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "worker": {
+          "title": "Worker",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker",
+        "model",
+        "effort"
+      ],
+      "title": "Route",
+      "type": "object"
+    },
+    "RunRecord": {
+      "additionalProperties": false,
+      "description": "One run and the routing it started with; ``ended_at`` is set when it ended.",
+      "properties": {
+        "acknowledgedProvenance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Acknowledgedprovenance"
+        },
+        "assetsDigest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Assetsdigest"
+        },
+        "configDigest": {
+          "title": "Configdigest",
+          "type": "string"
+        },
+        "endReason": {
+          "anyOf": [
+            {
+              "enum": [
+                "paused",
+                "released",
+                "approval-invalidated",
+                "interrupted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Endreason"
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Endedat"
+        },
+        "routing": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Route"
+          },
+          "propertyNames": {
+            "enum": [
+              "explore",
+              "propose",
+              "apply",
+              "verify",
+              "archive"
+            ]
+          },
+          "title": "Routing",
+          "type": "object"
+        },
+        "runId": {
+          "title": "Runid",
+          "type": "string"
+        },
+        "skillVersions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Skillversions",
+          "type": "object"
+        },
+        "startedAt": {
+          "title": "Startedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runId",
+        "startedAt",
+        "endedAt",
+        "endReason",
+        "configDigest",
+        "routing",
+        "assetsDigest",
+        "skillVersions",
+        "acknowledgedProvenance"
+      ],
+      "title": "RunRecord",
+      "type": "object"
+    },
+    "Transition": {
+      "additionalProperties": false,
+      "description": "A persisted state change: what its event records, beside the revision.",
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "data": {
+          "additionalProperties": true,
+          "title": "Data",
+          "type": "object"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Itemid"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Runid"
+        },
+        "type": {
+          "enum": [
+            "plan.approved",
+            "approval.invalidated",
+            "run.started",
+            "run.paused",
+            "run.released",
+            "run.interrupted",
+            "stage.started",
+            "stage.passed",
+            "stage.failed",
+            "stage.blocked",
+            "verification.stale",
+            "item.completed",
+            "plan.completed",
+            "state.reconstructed",
+            "plan.archived"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "at",
+        "runId",
+        "itemId",
+        "data"
+      ],
+      "title": "Transition",
+      "type": "object"
+    },
+    "Verification": {
+      "additionalProperties": false,
+      "description": "The current passed verification and the fingerprint it judged.",
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceRef"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/Fingerprint"
+        }
+      },
+      "required": [
+        "attempt",
+        "evidence",
+        "fingerprint"
+      ],
+      "title": "Verification",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The content of ``state.json``, members in the order they are written.",
+  "properties": {
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Approval"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approvals": {
+      "items": {
+        "$ref": "#/$defs/Approval"
+      },
+      "title": "Approvals",
+      "type": "array"
+    },
+    "archive": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ArchiveRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "baseline": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Baseline"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "completedAt": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Completedat"
+    },
+    "createdAt": {
+      "title": "Createdat",
+      "type": "string"
+    },
+    "final": {
+      "$ref": "#/$defs/FinalState"
+    },
+    "items": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ItemState"
+      },
+      "title": "Items",
+      "type": "object"
+    },
+    "lastTransition": {
+      "$ref": "#/$defs/Transition"
+    },
+    "planId": {
+      "title": "Planid",
+      "type": "string"
+    },
+    "run": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "runs": {
+      "items": {
+        "$ref": "#/$defs/RunRecord"
+      },
+      "title": "Runs",
+      "type": "array"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "stateRevision": {
+      "minimum": 1,
+      "title": "Staterevision",
+      "type": "integer"
+    },
+    "status": {
+      "enum": [
+        "proposed",
+        "approved",
+        "running",
+        "paused",
+        "blocked",
+        "completed",
+        "archived"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "updatedAt": {
+      "title": "Updatedat",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "planId",
+    "stateRevision",
+    "lastTransition",
+    "status",
+    "createdAt",
+    "updatedAt",
+    "completedAt",
+    "approval",
+    "approvals",
+    "baseline",
+    "run",
+    "runs",
+    "items",
+    "final",
+    "archive"
+  ],
+  "title": "sinsekvo/.runtime/<plan-id>/state.json",
+  "type": "object"
+}

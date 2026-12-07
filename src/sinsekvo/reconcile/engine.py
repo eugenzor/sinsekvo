@@ -446,9 +446,9 @@ class _Engine:
                 remediation="invoke Apply again; `sinsekvo run start` ends it and continues",
                 runId=state.run.run_id,
             )
-        if state.runs and state.status not in ("completed", "archived"):
+        current = observation.provenance
+        if state.runs and state.status not in ("completed", "archived") and current is not None:
             previous = snapshot_of(state.runs[-1])
-            current = observation.provenance
             differences = snapshot_differences(previous, current)
             if differences:
                 digest = current.digest()

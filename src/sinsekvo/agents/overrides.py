@@ -215,6 +215,12 @@ def _source_overrides(source: Source, routes: Mapping[Stage, StageRoute]) -> lis
     if source.available_models:
         blocked = [route for route in every if not permits(source.available_models, route.model)]
         if blocked:
+            excluded = list(dict.fromkeys(route.model for route in blocked))
+            subject = (
+                f"the configured model {excluded[0]} is"
+                if len(excluded) == 1
+                else f"the configured models {', '.join(excluded)} are"
+            )
             found.append(
                 Override(
                     source,
@@ -222,8 +228,7 @@ def _source_overrides(source: Source, routes: Mapping[Stage, StageRoute]) -> lis
                     ", ".join(source.available_models),
                     _stages(routes, blocked),
                     True,
-                    "the configured model is not permitted, so Claude Code would substitute "
-                    "another model",
+                    f"{subject} not permitted, so Claude Code would substitute another model",
                 )
             )
     for alias, variable in ALIAS_PINS.items():

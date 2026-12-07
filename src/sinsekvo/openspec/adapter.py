@@ -146,9 +146,9 @@ class OpenSpecAdapter:
         result = self._run(["--version"])
         if result.returncode != 0:
             raise IncompatibleEnvironmentError(
-                f"`openspec --version` failed with exit code {result.returncode}: "
-                f"{(result.stderr or result.stdout).strip()!r}",
+                f"`openspec --version` failed with exit code {result.returncode}",
                 code="openspec.version_unreadable",
+                detail=repr((result.stderr or result.stdout).strip()),
                 remediation=INSTALL_REMEDIATION,
             )
         return Version.parse(result.stdout)

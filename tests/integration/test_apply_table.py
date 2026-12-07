@@ -9,6 +9,7 @@ from tests.fixtures.engine import digest_of, lock_path, state_of
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plans import chained_items
 from tests.fixtures.runtime import runtime_snapshot
+from tests.fixtures.snapshots import tree_snapshot
 
 
 def test_row_proposed_not_started(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
@@ -140,3 +141,42 @@ def test_row_archived(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> No
     assert (document["status"], document["runId"]) == ("archived", None)
     assert document["archivePath"].startswith("sinsekvo/archive/")
     assert runtime_snapshot(initialized_repo) == before
+
+
+def test_start_of_finished_plans_changes_no_file_or_time(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """AC-34: Apply of a completed, then of an archived plan: no execution, no mutation."""
+    agent = prepare(initialized_repo, fake_openspec, chained_items(2))
+    assert agent.drive().next["disposition"] == "completed"
+    assert agent.release().returncode == 0
+    invocations = len(fake_openspec.invocations())
+    before = tree_snapshot(initialized_repo)
+
+    completed = [agent.start() for _ in range(2)]
+
+    assert [result.returncode for result in completed] == [0, 0]
+    assert completed[0].stdout == completed[1].stdout
+    document = completed[0].json()
+    assert (document["status"], document["runId"], document["runToken"]) == (
+        "completed",
+        None,
+        None,
+    )
+    assert tree_snapshot(initialized_repo) == before
+    assert len(fake_openspec.invocations()) == invocations
+
+    assert run_cli("archive", "demo", cwd=initialized_repo).returncode == 0
+    archived_before = tree_snapshot(initialized_repo)
+    assert any(key.startswith("sinsekvo/archive/") for key in archived_before)
+    invocations = len(fake_openspec.invocations())
+
+    archived = [agent.start() for _ in range(2)]
+
+    assert [result.returncode for result in archived] == [0, 0]
+    assert archived[0].stdout == archived[1].stdout
+    document = archived[0].json()
+    assert (document["status"], document["runId"], document["runToken"]) == ("archived", None, None)
+    assert document["archivePath"].startswith("sinsekvo/archive/")
+    assert tree_snapshot(initialized_repo) == archived_before
+    assert len(fake_openspec.invocations()) == invocations

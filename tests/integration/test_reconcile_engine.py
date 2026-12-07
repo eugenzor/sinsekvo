@@ -103,12 +103,14 @@ def test_action_per_finding(initialized_repo: Path, fake_openspec: FakeOpenSpec)
 
 
 def test_proposal_not_started(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
 
     report = reconciled(initialized_repo)
 
     assert report.findings == ()
     assert [item.classification for item in report.items] == ["pending"] * 3
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 def test_plan_owned_active_change(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
@@ -256,7 +258,7 @@ def test_two_archives_of_one_change(initialized_repo: Path, fake_openspec: FakeO
 
 
 def test_prompt_edited_after_approval(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
     path = plan_file(initialized_repo)
     path.write_bytes(path.read_bytes().replace(b"Implement step 2.", b"Implement step two.", 1))
 
@@ -266,18 +268,22 @@ def test_prompt_edited_after_approval(initialized_repo: Path, fake_openspec: Fak
     finding = report.findings[0]
     assert finding.action == "review"
     assert finding.details["approvedDigest"] != finding.details["currentDigest"]
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 def test_checkbox_only_edit_changes_no_approval(
     initialized_repo: Path, fake_openspec: FakeOpenSpec
 ) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
     set_checkbox(initialized_repo, "003", checked=True)
 
     report = reconciled(initialized_repo)
 
     assert report.approval == "matches"
     assert codes(report) == ["plan.checkbox_without_completion"]
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 def test_unchecked_completed_item(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
@@ -350,13 +356,15 @@ def test_never_approved(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> 
 
 
 def test_unreadable_state(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
     (initialized_repo / "sinsekvo" / ".runtime" / "demo" / "state.json").write_text("{")
 
     report = reconciled(initialized_repo)
 
     assert "state.invalid" in codes(report)
     assert report.status == "unknown"
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 # Stale verification and contradicted completion
@@ -402,17 +410,19 @@ def _runtime(repo: Path) -> Path:
 def test_event_of_the_last_transition_missing(
     initialized_repo: Path, fake_openspec: FakeOpenSpec
 ) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
     events = _runtime(initialized_repo) / "events.jsonl"
     events.write_bytes(b"".join(events.read_bytes().splitlines(keepends=True)[:-1]))
 
     report = reconciled(initialized_repo)
 
     assert [(f.code, f.action) for f in report.findings] == [("events.missing", "repair")]
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 def test_event_log_ahead_of_the_state(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
     events = _runtime(initialized_repo) / "events.jsonl"
     last = events.read_bytes().splitlines(keepends=True)[-1]
     events.write_bytes(
@@ -422,12 +432,14 @@ def test_event_log_ahead_of_the_state(initialized_repo: Path, fake_openspec: Fak
     report = reconciled(initialized_repo)
 
     assert [(f.code, f.action) for f in report.findings] == [("events.inconsistent", "resolve")]
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 def test_interrupted_run_without_a_lock(
     initialized_repo: Path, fake_openspec: FakeOpenSpec
 ) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
     lock_path(initialized_repo).unlink()
 
     report = reconciled(initialized_repo)
@@ -435,6 +447,8 @@ def test_interrupted_run_without_a_lock(
     assert codes(report) == ["run.interrupted"]
     assert report.findings[0].details["runId"] == state_of(initialized_repo)["run"]["runId"]
     assert report.status == "interrupted"
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 def test_lock_of_a_dead_owner(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
@@ -451,7 +465,7 @@ def test_lock_of_a_dead_owner(initialized_repo: Path, fake_openspec: FakeOpenSpe
 
 
 def test_lock_without_an_owner_process(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
-    prepare(initialized_repo, fake_openspec)
+    agent = prepare(initialized_repo, fake_openspec)
     document = json.loads(lock_path(initialized_repo).read_text())
     document["owner"]["pid"] = None
     lock_path(initialized_repo).write_text(json.dumps(document))
@@ -465,6 +479,8 @@ def test_lock_without_an_owner_process(initialized_repo: Path, fake_openspec: Fa
     assert document["lockId"] in (finding.remediation or "")
     assert finding.details["option"] == "--take-over-lock"
     assert report.status == "running"
+    # The run's owner, the agent's session, lived throughout.
+    assert agent.session_alive
 
 
 def test_routing_changed_since_the_previous_run(

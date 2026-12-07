@@ -604,8 +604,8 @@ dev = [
 requires-dist = [
     { name = "markdown-it-py", specifier = ">=3.0" },
     { name = "pydantic", specifier = ">=2.7" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "typer", specifier = ">=0.12" },
+    { name = "pyyaml", specifier = ">=6.0.1" },
+    { name = "typer", specifier = ">=0.28" },
 ]
 
 [package.metadata.requires-dev]

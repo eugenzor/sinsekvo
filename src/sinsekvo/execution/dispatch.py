@@ -9,6 +9,7 @@ item. Nothing here writes a file or calls a model.
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from sinsekvo.core.identifiers import validate_item_id
 from sinsekvo.errors import InvalidInputError, LockConflictError
 from sinsekvo.execution.approval import approval_mismatch, never_approved
 from sinsekvo.execution.plan_access import (
@@ -219,11 +220,13 @@ def _archived_disposition(state: PlanState, run_id: str) -> dict[str, Any]:
 
 
 def require_one_target(item_id: str | None, final: bool) -> None:
-    """Exactly one of an item ID and ``--final`` addresses a target."""
+    """Exactly one of a safe item ID and ``--final`` addresses a target."""
     if (item_id is None) == (not final):
         raise InvalidInputError(
             "name exactly one target: an item ID or --final", code=TARGET_INVALID
         )
+    if item_id is not None:
+        validate_item_id(item_id)
 
 
 def require_item(valid: ValidPlan, item_id: str | None) -> None:

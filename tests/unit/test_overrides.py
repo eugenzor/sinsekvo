@@ -159,6 +159,7 @@ def test_restricted_model_list(tmp_path: Path) -> None:
     assert override.source.kind == "user"
     assert override.setting == "availableModels"
     assert override.stages == ("apply", "archive")
+    assert "the configured model opus is not permitted" in override.message
     assert "substitute another model" in override.message
     assert override.conflict
 

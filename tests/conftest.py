@@ -6,4 +6,5 @@ pytest_plugins = [
     "tests.fixtures.real",
     "tests.fixtures.bundles",
     "tests.fixtures.host",
+    "tests.fixtures.distributions",
 ]

@@ -470,3 +470,72 @@ def test_manual_checkmarks_are_reported_then_resolved(
     assert agent.drive().next["disposition"] == "completed"
     assert _checked(initialized_repo) == 3
     _only_reads(agent, fake_openspec)
+
+
+# A later item builds on the results of earlier items (AC-04)
+
+
+def test_second_item_modifies_the_capability_of_the_first(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(2))
+    agent.capabilities = {"001": "greeting", "002": "greeting"}
+    base = initialized_repo / "openspec" / "specs" / "greeting" / "spec.md"
+    assert not base.exists()
+    _start_json(agent)
+
+    agent.advance_to("002", "explore")
+
+    assert "The system SHALL provide the behavior of item 001." in base.read_text()
+    (first_archive,) = (initialized_repo / "openspec/changes/archive").glob("*-sv-demo-001-step")
+    context = agent.context("002")
+    assert [(prior["itemId"], prior["archivePath"]) for prior in context["priorOutcomes"]] == [
+        ("001", first_archive.relative_to(initialized_repo).as_posix())
+    ]
+    assert not (initialized_repo / "openspec/changes/sv-demo-002-step").exists()
+
+    assert agent.drive().next["disposition"] == "completed"
+
+    (second_archive,) = (initialized_repo / "openspec/changes/archive").glob("*-sv-demo-002-step")
+    delta = (second_archive / "specs" / "greeting" / "spec.md").read_text()
+    assert delta.startswith("## MODIFIED Requirements\n")
+    merged = base.read_text()
+    assert merged.count("### Requirement: greeting behavior\n") == 1
+    assert "The system SHALL provide the behavior of item 002." in merged
+    assert "item 001." not in merged
+    assert plan_state(initialized_repo)["status"] == "completed"
+    _only_reads(agent, fake_openspec)
+
+
+# Failed work is never shown as complete (AC-44)
+
+
+def test_item_blocked_by_exhausted_verification_is_not_counted(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(2))
+    agent.script[("001", "verify", 1)] = "fail"
+    agent.script[("001", "verify", 2)] = "fail"
+    _start_json(agent)
+
+    stop = agent.drive()
+
+    assert (stop.next["disposition"], stop.next["itemId"], stop.next["stage"]) == (
+        "blocked",
+        "001",
+        "verify",
+    )
+    first = plan_state(initialized_repo)["items"]["001"]
+    assert (first["status"], first["blocker"]["code"]) == ("blocked", "attempts.exhausted")
+    assert _checked(initialized_repo) == 0
+    assert (initialized_repo / "openspec/changes/sv-demo-001-step").is_dir()
+    (entry,) = run_cli("list", "--json", cwd=initialized_repo).json()["plans"]
+    assert (entry["completedItems"], entry["totalItems"], entry["completedAt"]) == (0, 2, None)
+    assert "0/2 items" in run_cli("list", cwd=initialized_repo).stdout
+    status = run_cli("status", "demo", "--json", cwd=initialized_repo).json()
+    assert status["progress"] == {"completedItems": 0, "totalItems": 2}
+    assert [(item["itemId"], item["checked"]) for item in status["items"]] == [
+        ("001", False),
+        ("002", False),
+    ]
+    _only_reads(agent, fake_openspec)

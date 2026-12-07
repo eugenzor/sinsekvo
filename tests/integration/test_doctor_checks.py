@@ -238,14 +238,21 @@ def test_unsupported_version(
 
 
 def test_unparseable_version(
-    initialized_repo: Path, home_dir: Path, fake_openspec: FakeOpenSpec
+    initialized_repo: Path,
+    home_dir: Path,
+    fake_openspec: FakeOpenSpec,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     fake_openspec.set_version("nonsense")
 
     (error,) = _errors(run_doctor(initialized_repo, home_dir))
 
     assert error.check == "openspec.version"
-    assert "'nonsense'" in error.message
+    # OpenSpec's output is quoted on stderr only, never in a finding.
+    assert "nonsense" not in error.message
+    captured = capsys.readouterr()
+    assert "openspec.version: output: 'nonsense'" in captured.err
+    assert "nonsense" not in captured.out
 
 
 def test_untested_version_is_only_a_warning(

@@ -32,6 +32,7 @@ from sinsekvo.persistence.state import (
 )
 from sinsekvo.plans.digest import ApprovalDigest
 from sinsekvo.plans.models import Plan, PlanItem
+from sinsekvo.reconcile.findings import STATE_MISSING
 
 APPROVAL_DIGEST_INVALID = "approval.digest_invalid"
 APPROVAL_DIGEST_MISMATCH = "approval.digest_mismatch"
@@ -252,6 +253,14 @@ def approve_plan(
     require_runtime_directory(workspace.layout)
     with command_lock(workspace.layout, plan_id=plan_id, command="plan approve", at=at):
         state = load_for_update(paths)
+        if state is None and paths.has_records():
+            raise BlockedError(
+                f"{paths.relative(paths.state)} is missing while "
+                f"{paths.relative(paths.directory)}/ holds events, evidence or intents; "
+                "a new approval would start over that record",
+                code=STATE_MISSING,
+                remediation=f"run `sinsekvo run recover {plan_id}`",
+            )
         if state is not None and state.status == "archived":
             raise BlockedError(
                 f"plan `{plan_id}` was archived"

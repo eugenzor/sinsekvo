@@ -61,6 +61,8 @@ def command_errors[**P, R](func: Callable[P, R]) -> Callable[P, R]:
             raise
         except SinsekvoError as error:
             diagnostic(f"error: {error.message}")
+            if error.detail is not None:
+                diagnostic(f"output: {error.detail}")
             if error.remediation is not None:
                 diagnostic(f"fix: {error.remediation}")
             if as_json:

@@ -1,0 +1,652 @@
+{
+  "$defs": {
+    "ArchiveEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/EvidenceFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Itemid"
+        },
+        "kind": {
+          "const": "archive",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "planId": {
+          "title": "Planid",
+          "type": "string"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "title": "Schemaversion",
+          "type": "integer"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "planId",
+        "itemId",
+        "stage",
+        "attempt",
+        "outcome",
+        "summary",
+        "findings",
+        "recordedAt",
+        "kind"
+      ],
+      "title": "ArchiveEvidence",
+      "type": "object"
+    },
+    "CheckRun": {
+      "additionalProperties": false,
+      "description": "One executed check: its exact argument array and exit code.",
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Argv",
+          "type": "array"
+        },
+        "exitCode": {
+          "title": "Exitcode",
+          "type": "integer"
+        },
+        "finishedAt": {
+          "title": "Finishedat",
+          "type": "string"
+        },
+        "result": {
+          "enum": [
+            "passed",
+            "failed"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "startedAt": {
+          "title": "Startedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "argv",
+        "exitCode",
+        "result",
+        "startedAt",
+        "finishedAt"
+      ],
+      "title": "CheckRun",
+      "type": "object"
+    },
+    "CriterionResult": {
+      "additionalProperties": false,
+      "description": "How one acceptance criterion was judged and what shows it.",
+      "properties": {
+        "criterion": {
+          "title": "Criterion",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "result": {
+          "enum": [
+            "met",
+            "unmet"
+          ],
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "criterion",
+        "result",
+        "evidence"
+      ],
+      "title": "CriterionResult",
+      "type": "object"
+    },
+    "EvidenceFinding": {
+      "additionalProperties": false,
+      "description": "One observation of the worker; ``file`` and ``line`` are optional.",
+      "properties": {
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Line"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "critical",
+            "major",
+            "minor",
+            "info"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "severity",
+        "message"
+      ],
+      "title": "EvidenceFinding",
+      "type": "object"
+    },
+    "ExplorationEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/EvidenceFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Itemid"
+        },
+        "kind": {
+          "const": "exploration",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "planId": {
+          "title": "Planid",
+          "type": "string"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        },
+        "references": {
+          "items": {
+            "type": "string"
+          },
+          "title": "References",
+          "type": "array"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "title": "Schemaversion",
+          "type": "integer"
+        },
+        "scopeConflicts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopeconflicts",
+          "type": "array"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "planId",
+        "itemId",
+        "stage",
+        "attempt",
+        "outcome",
+        "summary",
+        "findings",
+        "recordedAt",
+        "kind",
+        "scopeConflicts",
+        "references"
+      ],
+      "title": "ExplorationEvidence",
+      "type": "object"
+    },
+    "Fingerprint": {
+      "additionalProperties": false,
+      "description": "The three parts of a fingerprint, as stored in state and evidence.",
+      "properties": {
+        "change": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Change"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "specs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Specs",
+          "type": "object"
+        },
+        "version": {
+          "const": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "source",
+        "change",
+        "specs"
+      ],
+      "title": "Fingerprint",
+      "type": "object"
+    },
+    "ImplementationEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/EvidenceFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Itemid"
+        },
+        "kind": {
+          "const": "implementation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "planId": {
+          "title": "Planid",
+          "type": "string"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "title": "Schemaversion",
+          "type": "integer"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "planId",
+        "itemId",
+        "stage",
+        "attempt",
+        "outcome",
+        "summary",
+        "findings",
+        "recordedAt",
+        "kind"
+      ],
+      "title": "ImplementationEvidence",
+      "type": "object"
+    },
+    "ProposalEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/EvidenceFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Itemid"
+        },
+        "kind": {
+          "const": "proposal",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "planId": {
+          "title": "Planid",
+          "type": "string"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "title": "Schemaversion",
+          "type": "integer"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "planId",
+        "itemId",
+        "stage",
+        "attempt",
+        "outcome",
+        "summary",
+        "findings",
+        "recordedAt",
+        "kind"
+      ],
+      "title": "ProposalEvidence",
+      "type": "object"
+    },
+    "VerificationEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/CheckRun"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "criteria": {
+          "items": {
+            "$ref": "#/$defs/CriterionResult"
+          },
+          "title": "Criteria",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/EvidenceFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/Fingerprint"
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Itemid"
+        },
+        "kind": {
+          "const": "verification",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "blocked"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "planId": {
+          "title": "Planid",
+          "type": "string"
+        },
+        "recordedAt": {
+          "title": "Recordedat",
+          "type": "string"
+        },
+        "review": {
+          "title": "Review",
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": 1,
+          "title": "Schemaversion",
+          "type": "integer"
+        },
+        "stage": {
+          "enum": [
+            "explore",
+            "propose",
+            "apply",
+            "verify",
+            "archive"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "planId",
+        "itemId",
+        "stage",
+        "attempt",
+        "outcome",
+        "summary",
+        "findings",
+        "recordedAt",
+        "kind",
+        "checks",
+        "criteria",
+        "fingerprint",
+        "review"
+      ],
+      "title": "VerificationEvidence",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ExplorationEvidence"
+    },
+    {
+      "$ref": "#/$defs/ProposalEvidence"
+    },
+    {
+      "$ref": "#/$defs/ImplementationEvidence"
+    },
+    {
+      "$ref": "#/$defs/VerificationEvidence"
+    },
+    {
+      "$ref": "#/$defs/ArchiveEvidence"
+    }
+  ],
+  "title": "sinsekvo/.runtime/<plan-id>/evidence/<name>.json"
+}

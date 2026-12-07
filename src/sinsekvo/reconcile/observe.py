@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from sinsekvo.agents.router import CODEX_MODELS_MISSING
 from sinsekvo.core.identifiers import validate_plan_id
 from sinsekvo.errors import InvalidInputError, SinsekvoError
 from sinsekvo.execution.plan_access import Workspace
@@ -80,7 +81,9 @@ class Observation:
     active: frozenset[str]
     archives: Mapping[str, tuple[Path, ...]]
     intents: frozenset[str]
-    provenance: ProvenanceSnapshot
+    # None while the configured provider's routing cannot be resolved; doctor
+    # and preflight report that, and a view must still show the plan.
+    provenance: ProvenanceSnapshot | None
 
     @property
     def document(self) -> PlanDocument | None:
@@ -104,19 +107,6 @@ def plan_not_found(plan_id: str) -> InvalidInputError:
         code=PLAN_NOT_FOUND,
         remediation="check the plan identifier against the directories in sinsekvo/plans/",
     )
-
-
-def _has_traces(paths: RuntimePaths) -> bool:
-    """Whether the runtime directory holds a trace of execution; empty directories do not."""
-    try:
-        if paths.events.is_file() and paths.events.stat().st_size > 0:
-            return True
-        return any(
-            directory.is_dir() and any(directory.iterdir())
-            for directory in (paths.evidence_dir, paths.intents_dir)
-        )
-    except OSError:
-        return True
 
 
 def _exploring(plan_dir: Path) -> bool:
@@ -234,7 +224,7 @@ def observe(
         plan_error=plan_error,
         state=state,
         state_error=state_error,
-        runtime_traces=_has_traces(paths),
+        runtime_traces=paths.has_records(),
         last_event=last_event(paths.events),
         lock=lock,
         ownership=classify_owner(workspace.layout, lock) if lock.present else None,
@@ -243,5 +233,15 @@ def observe(
         active=frozenset(active_changes(workspace.openspec_dir)),
         archives=_archives(workspace),
         intents=_intent_names(paths),
-        provenance=current_snapshot(workspace.layout, workspace.loaded),
+        provenance=_provenance(workspace),
     )
+
+
+def _provenance(workspace: Workspace) -> ProvenanceSnapshot | None:
+    """The snapshot a run would start under now, or None when no stage route resolves."""
+    try:
+        return current_snapshot(workspace.layout, workspace.loaded)
+    except InvalidInputError as error:
+        if error.code == CODEX_MODELS_MISSING:
+            return None
+        raise

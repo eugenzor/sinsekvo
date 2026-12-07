@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -242,12 +243,35 @@ def _fake_host(tmp_path: Path) -> tuple[Workspace, dict[str, str], Path]:
     return space, env, pids
 
 
-def _alive(pid: int) -> bool:
+def _running(pid: int) -> bool:
+    """Whether ``pid`` names a process that has not terminated; a zombie has terminated."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    status = Path(f"/proc/{pid}/stat")
+    if not status.parent.parent.is_dir():
+        # Without procfs (macOS) the signal test is all there is.
+        return True
+    try:
+        fields = status.read_text().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return False
+    return fields[0] != "Z"
+
+
+def _alive(pid: int) -> bool:
+    """Whether ``pid`` still runs a few seconds after it was killed.
+
+    A killed grandchild is reaped by whichever process adopts it, at a time of
+    that process's choosing, so its end is awaited instead of sampled once.
+    """
+    deadline = time.monotonic() + 10
+    while _running(pid):
+        if time.monotonic() > deadline:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def test_session_is_killed_with_its_children_once_the_worker_has_begun(

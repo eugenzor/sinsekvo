@@ -143,6 +143,10 @@ class SimulatedAgent:
     history: list[Step] = field(default_factory=list)
     session: "subprocess.Popen[bytes]" = field(default_factory=_spawn_session, repr=False)
     crash: tuple[str, str, When, int] | None = None
+    # Item ID -> the capability its change works on. A mapped item adds the
+    # capability's requirement, or modifies it when the base specification
+    # already holds it; an unmapped item adds its own capability ``cap-<id>``.
+    capabilities: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         weakref.finalize(self, _end_process, self.session)
@@ -278,14 +282,26 @@ class SimulatedAgent:
             f"## Why\n\nItem {item_id} needs its behavior.\n\n## What Changes\n\n- Add it\n"
         )
         (change / "design.md").write_text(f"# Design\n\nItem {item_id}.\n")
-        spec = change / "specs" / f"cap-{item_id}" / "spec.md"
+        capability = self.capabilities.get(item_id, f"cap-{item_id}")
+        spec = change / "specs" / capability / "spec.md"
         spec.parent.mkdir(parents=True, exist_ok=True)
-        spec.write_text(
-            f"## ADDED Requirements\n\n### Requirement: Item {item_id} behavior\n"
+        spec.write_text(self._delta(item_id, capability))
+        (change / "tasks.md").write_text(f"## 1. Item {item_id}\n\n- [ ] 1.1 Implement it\n")
+
+    def _delta(self, item_id: str, capability: str) -> str:
+        """The delta of ``item_id``: modified when its capability's base already has it."""
+        operation = "ADDED"
+        requirement = f"Item {item_id} behavior"
+        if item_id in self.capabilities:
+            requirement = f"{capability} behavior"
+            base = self.repo / "openspec" / "specs" / capability / "spec.md"
+            if base.is_file() and f"### Requirement: {requirement}\n" in base.read_text():
+                operation = "MODIFIED"
+        return (
+            f"## {operation} Requirements\n\n### Requirement: {requirement}\n"
             f"The system SHALL provide the behavior of item {item_id}.\n\n"
             f"#### Scenario: Item {item_id} works\n- **WHEN** it is used\n- **THEN** it works\n"
         )
-        (change / "tasks.md").write_text(f"## 1. Item {item_id}\n\n- [ ] 1.1 Implement it\n")
 
     def _apply(self, item_id: str, change_id: str) -> None:
         tasks = self._change_dir(change_id) / "tasks.md"
@@ -418,8 +434,8 @@ class SimulatedAgent:
             self._do_work(context, behavior)
         if behavior == "interrupt-after":
             return self._interrupt(step)
-            if stage == "verify":
-                context = {**context, "fingerprint": self.context(item_id)["fingerprint"]}
+        if stage == "verify":
+            context = {**context, "fingerprint": self.context(item_id)["fingerprint"]}
         document = self._evidence(context, behavior, outcome)
         evidence = write_evidence(
             self.repo,

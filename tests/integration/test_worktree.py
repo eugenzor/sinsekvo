@@ -104,6 +104,8 @@ def test_outside_a_work_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     with pytest.raises(IncompatibleEnvironmentError) as caught:
         uncommitted_changes(plain, "demo")
     assert caught.value.code == "git.failed"
+    assert caught.value.detail is not None and "not a git repository" in caught.value.detail
+    assert "not a git repository" not in caught.value.message
 
 
 def test_porcelain_parsing() -> None:

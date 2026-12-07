@@ -26,6 +26,7 @@ from tests.fixtures.engine import (
 )
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plan_corpus import invalid_plan
+from tests.fixtures.plan_edits import APPROVED_CONTENT_EDITS, edit_approved_content
 from tests.fixtures.plans import chained_items, write_plan
 from tests.fixtures.processes import living_process
 from tests.fixtures.runtime import runtime_snapshot
@@ -239,15 +240,15 @@ def test_invalid_plan_releases_the_lock(initialized_repo: Path) -> None:
     assert state_of(initialized_repo)["status"] == "approved"
 
 
+@pytest.mark.parametrize("edit", sorted(APPROVED_CONTENT_EDITS))
 def test_edited_plan_is_invalidated_at_start(
-    initialized_repo: Path, fake_openspec: FakeOpenSpec
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, edit: str
 ) -> None:
     agent = prepare(initialized_repo, fake_openspec, chained_items(2))
     agent.advance_to("001", "apply")
     assert agent.pause().returncode == 0
     before = plan_state(initialized_repo)
-    plan = initialized_repo / "sinsekvo" / "plans" / "demo" / "plan.md"
-    plan.write_bytes(plan.read_bytes().replace(b"Implement step 2.", b"Implement step two."))
+    edit_approved_content(initialized_repo / "sinsekvo" / "plans" / "demo" / "plan.md", edit)
 
     refused = agent.start()
 

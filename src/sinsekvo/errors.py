@@ -17,7 +17,11 @@ class ExitCode(IntEnum):
 
 
 class SinsekvoError(Exception):
-    """A failure that a command reports with a stable code and exit status."""
+    """A failure that a command reports with a stable code and exit status.
+
+    ``detail`` carries what an external program printed. It is shown on stderr
+    only: it never becomes part of the message, a JSON document or a stored record.
+    """
 
     exit_code: ClassVar[ExitCode] = ExitCode.UNEXPECTED
     default_code: ClassVar[str] = "error"
@@ -28,11 +32,13 @@ class SinsekvoError(Exception):
         *,
         code: str | None = None,
         remediation: str | None = None,
+        detail: str | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code or self.default_code
         self.remediation = remediation
+        self.detail = detail
 
 
 class InvalidInputError(SinsekvoError):

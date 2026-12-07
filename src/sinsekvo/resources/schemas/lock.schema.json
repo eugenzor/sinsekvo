@@ -1,0 +1,134 @@
+{
+  "$defs": {
+    "Owner": {
+      "additionalProperties": false,
+      "description": "Who holds the lock; ``pid`` is the process whose life the lock follows, if known.",
+      "properties": {
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Pid"
+        },
+        "user": {
+          "title": "User",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "user",
+        "pid"
+      ],
+      "title": "Owner",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The content of the lock file. The run token itself is never stored.",
+  "properties": {
+    "acquiredAt": {
+      "title": "Acquiredat",
+      "type": "string"
+    },
+    "command": {
+      "title": "Command",
+      "type": "string"
+    },
+    "createdByPid": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Createdbypid"
+    },
+    "heartbeatAt": {
+      "title": "Heartbeatat",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "run",
+        "command"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "lockId": {
+      "title": "Lockid",
+      "type": "string"
+    },
+    "owner": {
+      "$ref": "#/$defs/Owner"
+    },
+    "planId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Planid"
+    },
+    "runId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Runid"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "tokenDigest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Tokendigest"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "lockId",
+    "kind",
+    "planId",
+    "command",
+    "runId",
+    "tokenDigest",
+    "createdByPid",
+    "owner",
+    "acquiredAt",
+    "heartbeatAt"
+  ],
+  "title": "sinsekvo/.runtime/repository.lock",
+  "type": "object"
+}

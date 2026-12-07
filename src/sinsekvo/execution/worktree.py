@@ -49,9 +49,9 @@ def _git(root: Path, argv: tuple[str, ...]) -> CommandResult:
 def _require_success(result: CommandResult) -> CommandResult:
     if result.returncode != 0:
         raise IncompatibleEnvironmentError(
-            f"`{' '.join(result.argv)}` failed with exit code {result.returncode}: "
-            f"{result.stderr.strip()}",
+            f"`{' '.join(result.argv)}` failed with exit code {result.returncode}",
             code="git.failed",
+            detail=result.stderr.strip(),
             remediation="run Sinsekvo inside a healthy Git work tree",
         )
     return result
@@ -87,8 +87,9 @@ def parse_porcelain(output: str) -> list[StatusEntry]:
             continue
         if len(field) < 4 or field[2] != " ":
             raise IncompatibleEnvironmentError(
-                f"`git status` printed an entry Sinsekvo cannot read: {field!r}",
+                "`git status` printed an entry Sinsekvo cannot read",
                 code="git.failed",
+                detail=repr(field),
             )
         status, path = field[:2], field[3:]
         original = None

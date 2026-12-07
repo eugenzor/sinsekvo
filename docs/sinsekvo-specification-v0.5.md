@@ -11,7 +11,7 @@
 | Foundation | [OpenSpec](https://github.com/Fission-AI/OpenSpec) |
 | Target agents | Claude Code first; Codex through a provider-specific adapter |
 | Deployment | Local, repository-scoped CLI and agent skills |
-| Status | Proposed, not implemented |
+| Status | MVP implemented in Sinsekvo 0.1.0; not published |
 
 ## 1. Vision
 

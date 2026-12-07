@@ -292,3 +292,28 @@ def test_unreadable_state(initialized_repo: Path, fake_openspec: FakeOpenSpec) -
     assert [f["code"] for f in document["drift"]] == ["state.invalid"]
     assert state.read_text() == "{"
     shutil.rmtree(state.parent)
+
+
+def test_repeated_status_of_a_completed_plan_has_no_effect(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """AC-16: repeating status returns the same result and changes no file or time."""
+    agent = prepare(initialized_repo, fake_openspec, chained_items(2))
+    assert agent.drive().next["disposition"] == "completed"
+    assert agent.release().returncode == 0
+    before = tree_snapshot(initialized_repo)
+
+    first = _status(initialized_repo, "--json")
+    second = _status(initialized_repo, "--json")
+    text = [_status(initialized_repo).stdout for _ in range(2)]
+
+    assert (first.returncode, second.returncode) == (0, 0)
+    assert first.stdout == second.stdout
+    assert text[0] == text[1]
+    document = first.json()
+    assert (document["status"], document["progress"]) == (
+        "completed",
+        {"completedItems": 2, "totalItems": 2},
+    )
+    assert document["completedAt"] == state_of(initialized_repo)["completedAt"]
+    assert tree_snapshot(initialized_repo) == before

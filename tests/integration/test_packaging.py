@@ -2,20 +2,23 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
 import zipfile
+from email import message_from_string
+from email.message import Message
 from pathlib import Path
 
 import pytest
+import yaml
 
 from sinsekvo.config import default_config_bytes
 from sinsekvo.resources import read_resource_bytes
 from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
+from tests.fixtures.distributions import REPOSITORY, sdist_path, wheel_path
+from tests.fixtures.schemas import rendered
 
-REPOSITORY = Path(__file__).parents[2]
 TEMPLATE = "sinsekvo/resources/templates/config.yaml"
 INDEX = "sinsekvo/resources/index.json"
 
@@ -31,27 +34,8 @@ def _bundle_files() -> list[str]:
     return ["index.json", *listed]
 
 
-@pytest.fixture(scope="module")
-def distributions(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Build the sdist and, from it, the wheel into a temporary directory."""
-    uv = shutil.which("uv")
-    if uv is None:
-        pytest.skip("uv is not on the search path")
-    output = tmp_path_factory.mktemp("dist")
-    completed = subprocess.run(
-        [uv, "build", "--out-dir", str(output), str(REPOSITORY)],
-        capture_output=True,
-        encoding="utf-8",
-        timeout=600,
-        check=False,
-    )
-    assert completed.returncode == 0, f"uv build failed:\n{completed.stdout}\n{completed.stderr}"
-    return output
-
-
 def _wheel(distributions: Path) -> zipfile.ZipFile:
-    (wheel,) = distributions.glob("sinsekvo-*.whl")
-    return zipfile.ZipFile(wheel)
+    return zipfile.ZipFile(wheel_path(distributions))
 
 
 @pytest.mark.packaging
@@ -93,7 +77,7 @@ def test_wheel_contains_the_skills_and_command_wrappers(distributions: Path) -> 
 
 @pytest.mark.packaging
 def test_sdist_contains_the_skills_and_command_wrappers(distributions: Path) -> None:
-    (sdist,) = distributions.glob("sinsekvo-*.tar.gz")
+    sdist = sdist_path(distributions)
     expected = [
         *(f"skills/{skill}/SKILL.md" for skill in SKILLS),
         *(f"templates/commands/{workflow}.md" for workflow in WORKFLOWS),
@@ -145,7 +129,7 @@ def test_bundle_of_the_unpacked_wheel_lists_the_skills_and_wrappers(
 
 @pytest.mark.packaging
 def test_sdist_contains_the_bundle(distributions: Path) -> None:
-    (sdist,) = distributions.glob("sinsekvo-*.tar.gz")
+    sdist = sdist_path(distributions)
     with tarfile.open(sdist) as archive:
         names = archive.getnames()
         for file in _bundle_files():
@@ -183,7 +167,7 @@ def test_wheel_contains_no_tests_or_repository_files(distributions: Path) -> Non
 
 @pytest.mark.packaging
 def test_sdist_contains_the_default_configuration_template(distributions: Path) -> None:
-    (sdist,) = distributions.glob("sinsekvo-*.tar.gz")
+    sdist = sdist_path(distributions)
     with tarfile.open(sdist) as archive:
         names = archive.getnames()
         (template_name,) = [name for name in names if name.endswith("src/" + TEMPLATE)]
@@ -234,3 +218,133 @@ def test_bundle_is_read_from_outside_the_source_tree(tmp_path: Path) -> None:
         "sinsekvo-verify",
         "sinsekvo-openspec-archive",
     ]
+
+
+# Project metadata
+
+
+def _metadata(distributions: Path) -> Message:
+    with _wheel(distributions) as wheel:
+        (name,) = [n for n in wheel.namelist() if n.endswith(".dist-info/METADATA")]
+        # METADATA is UTF-8; parsing bytes would decode the description as ASCII.
+        return message_from_string(wheel.read(name).decode("utf-8"))
+
+
+def _ci_python_versions() -> list[str]:
+    workflow = yaml.safe_load((REPOSITORY / ".github" / "workflows" / "ci.yml").read_text())
+    versions = workflow["jobs"]["test"]["strategy"]["matrix"]["python-version"]
+    return [str(version) for version in versions]
+
+
+@pytest.mark.packaging
+def test_wheel_metadata_is_complete(distributions: Path) -> None:
+    metadata = _metadata(distributions)
+
+    assert metadata["Name"] == "sinsekvo"
+    assert metadata["Version"] == "0.1.0"
+    assert metadata["Summary"]
+    assert metadata["Description-Content-Type"] == "text/markdown"
+    assert metadata.get_payload() == (REPOSITORY / "README.md").read_text(encoding="utf-8")
+    assert metadata["License-Expression"] == "MIT"
+    assert metadata.get_all("License-File") == ["LICENSE"]
+    assert metadata["Requires-Python"] == ">=3.12"
+    assert metadata["Author-email"]
+    keywords = metadata["Keywords"].split(",")
+    assert {"openspec", "agents", "orchestration", "cli"} <= set(keywords)
+    urls = dict(entry.split(", ", 1) for entry in metadata.get_all("Project-URL") or [])
+    assert set(urls) == {"Homepage", "Repository", "Issues", "Changelog"}
+    assert all(url.startswith("https://github.com/eugenzor/sinsekvo") for url in urls.values())
+
+
+@pytest.mark.packaging
+def test_classifiers_match_what_is_tested(distributions: Path) -> None:
+    classifiers = _metadata(distributions).get_all("Classifier") or []
+
+    versions = [
+        c.removeprefix("Programming Language :: Python :: ")
+        for c in classifiers
+        if c.startswith("Programming Language :: Python :: 3.")
+    ]
+    assert versions == _ci_python_versions()
+    assert min(versions, key=lambda v: tuple(map(int, v.split(".")))) == "3.12"
+    assert sorted(c for c in classifiers if c.startswith("Operating System ::")) == [
+        "Operating System :: MacOS",
+        "Operating System :: POSIX :: Linux",
+    ]
+    assert not [c for c in classifiers if c.startswith("License ::")]
+    assert any(c.startswith("Development Status ::") for c in classifiers)
+    assert "Intended Audience :: Developers" in classifiers
+    assert any(c.startswith("Topic ::") for c in classifiers)
+
+
+@pytest.mark.packaging
+def test_only_the_four_runtime_dependencies_each_with_a_minimum(distributions: Path) -> None:
+    requirements = _metadata(distributions).get_all("Requires-Dist") or []
+
+    names = {}
+    for requirement in requirements:
+        name, _, specifier = requirement.partition(">=")
+        names[name.strip().lower()] = specifier.strip()
+    assert set(names) == {"typer", "pydantic", "pyyaml", "markdown-it-py"}
+    assert all(names.values()), requirements
+
+
+# Contents
+
+
+def _source_files() -> dict[str, bytes]:
+    """Every file under ``src/sinsekvo`` except caches, by its path inside the wheel."""
+    source = REPOSITORY / "src"
+    return {
+        path.relative_to(source).as_posix(): path.read_bytes()
+        for path in sorted((source / "sinsekvo").rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+
+
+@pytest.mark.packaging
+def test_schemas_are_in_both_distributions(distributions: Path) -> None:
+    names = rendered()
+    with _wheel(distributions) as wheel:
+        for name in names:
+            path = f"sinsekvo/resources/schemas/{name}"
+            assert wheel.read(path) == (REPOSITORY / "src" / path).read_bytes(), name
+    with tarfile.open(sdist_path(distributions)) as archive:
+        members = archive.getnames()
+        for name in names:
+            (member,) = [m for m in members if m.endswith(f"src/sinsekvo/resources/schemas/{name}")]
+            extracted = archive.extractfile(member)
+            assert extracted is not None
+            assert extracted.read() == read_resource_bytes(f"schemas/{name}"), name
+
+
+@pytest.mark.packaging
+def test_wheel_built_from_the_sdist_holds_the_package_and_nothing_else(
+    distributions: Path,
+) -> None:
+    expected = _source_files()
+    with _wheel(distributions) as wheel:
+        names = wheel.namelist()
+        package = {n: wheel.read(n) for n in names if not n.startswith("sinsekvo-0.1.0.dist-info/")}
+
+    assert sorted(package) == sorted(expected)
+    assert package == expected
+
+
+@pytest.mark.packaging
+def test_sdist_carries_the_project_documents_and_no_caches(distributions: Path) -> None:
+    with tarfile.open(sdist_path(distributions)) as archive:
+        members = [m for m in archive.getmembers() if m.isfile()]
+        names = {m.name.split("/", 1)[1]: m for m in members}
+        top_level = {name: archive.extractfile(member) for name, member in names.items()}
+        documents = {
+            name: reader.read()
+            for name, reader in top_level.items()
+            if reader is not None and "/" not in name and name != "PKG-INFO"
+        }
+
+    for document in ("README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml"):
+        assert documents[document] == (REPOSITORY / document).read_bytes(), document
+    assert {f"src/{path}" for path in _source_files()} <= set(names)
+    forbidden = ("__pycache__", ".venv", ".runtime", ".pytest_cache", ".mypy_cache", "tests/")
+    assert not [name for name in names if any(part in name for part in forbidden)]

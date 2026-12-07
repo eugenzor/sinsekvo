@@ -9,12 +9,32 @@ authors = [
     { name = "eugenzor", email = "3356454+eugenzor@users.noreply.github.com" }
 ]
 requires-python = ">=3.12"
+keywords = ["openspec", "spec-driven development", "agents", "orchestration", "cli"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development",
+]
 dependencies = [
     "markdown-it-py>=3.0",
     "pydantic>=2.7",
-    "pyyaml>=6.0",
-    "typer>=0.12",
+    "pyyaml>=6.0.1",
+    "typer>=0.28",
 ]
+
+[project.urls]
+Homepage = "https://github.com/eugenzor/sinsekvo"
+Repository = "https://github.com/eugenzor/sinsekvo"
+Issues = "https://github.com/eugenzor/sinsekvo/issues"
+Changelog = "https://github.com/eugenzor/sinsekvo/blob/main/CHANGELOG.md"
 
 [project.scripts]
 sinsekvo = "sinsekvo.cli:app"
@@ -35,7 +55,7 @@ build-backend = "hatchling.build"
 packages = ["src/sinsekvo"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/README.md", "/LICENSE"]
+include = ["/src", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [tool.ruff]
 line-length = 100
@@ -65,4 +85,5 @@ addopts = "-ra --strict-markers --strict-config"
 markers = [
     "contract: runs against the real OpenSpec executable",
     "packaging: builds the distributions with uv",
+    "performance: measures the wall-clock time of commands on large plans",
 ]

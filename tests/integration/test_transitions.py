@@ -12,6 +12,7 @@ from tests.fixtures.cli import CliResult, run_cli
 from tests.fixtures.engine import events_of
 from tests.fixtures.evidence import evidence_document, write_evidence
 from tests.fixtures.fake import FakeOpenSpec
+from tests.fixtures.plan_edits import APPROVED_CONTENT_EDITS, edit_approved_content
 from tests.fixtures.runtime import runtime_snapshot
 
 
@@ -97,10 +98,10 @@ def test_no_lock(agent: SimulatedAgent) -> None:
     assert runtime_snapshot(agent.repo) == before
 
 
-def test_edited_prompt_invalidates(agent: SimulatedAgent) -> None:
+@pytest.mark.parametrize("edit", sorted(APPROVED_CONTENT_EDITS))
+def test_edited_approved_content_invalidates(agent: SimulatedAgent, edit: str) -> None:
     revision = _revision(agent)
-    plan = agent.repo / "sinsekvo" / "plans" / "demo" / "plan.md"
-    plan.write_bytes(plan.read_bytes().replace(b"Implement step 3.", b"Implement step 3!"))
+    edit_approved_content(agent.repo / "sinsekvo" / "plans" / "demo" / "plan.md", edit)
 
     result = agent.transition("001", "explore", "started", revision=revision)
 
@@ -109,6 +110,10 @@ def test_edited_prompt_invalidates(agent: SimulatedAgent) -> None:
     assert (state["status"], state["approval"], state["run"]) == ("proposed", None, None)
     assert state["items"]["001"]["attempts"] == []
     assert not (agent.repo / "sinsekvo" / ".runtime" / "repository.lock").exists()
+    assert events_of(agent.repo)[-1]["type"] == "approval.invalidated"
+    refused = agent.start()
+    assert (refused.returncode, refused.json()["error"]["code"]) == (6, "approval.missing")
+    assert plan_state(agent.repo)["items"]["001"]["attempts"] == []
 
 
 def test_checkbox_change_does_not_invalidate(agent: SimulatedAgent) -> None:

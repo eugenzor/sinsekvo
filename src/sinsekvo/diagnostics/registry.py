@@ -17,6 +17,7 @@ from sinsekvo.errors import SinsekvoError
 from sinsekvo.installer.bundle import Bundle
 from sinsekvo.installer.sync import SyncPlan
 from sinsekvo.openspec.adapter import OpenSpecAdapter
+from sinsekvo.output import diagnostic
 
 Severity = Literal["error", "warning", "info"]
 Purpose = Literal["doctor", "execution"]
@@ -151,6 +152,8 @@ def run_checks(context: DoctorContext, checks: Sequence[Check]) -> Report:
         try:
             observed = check.run(context)
         except SinsekvoError as error:
+            if error.detail is not None:
+                diagnostic(f"{check.id}: output: {error.detail}")
             remediation = error.remediation or FALLBACK_REMEDIATION
             observed = [Finding(check.id, "error", error.message, remediation)]
         findings.extend(observed)

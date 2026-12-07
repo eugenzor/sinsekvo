@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One line of ``events.jsonl``.",
+  "properties": {
+    "at": {
+      "title": "At",
+      "type": "string"
+    },
+    "data": {
+      "additionalProperties": true,
+      "title": "Data",
+      "type": "object"
+    },
+    "eventId": {
+      "title": "Eventid",
+      "type": "string"
+    },
+    "itemId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Itemid"
+    },
+    "planId": {
+      "title": "Planid",
+      "type": "string"
+    },
+    "runId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Runid"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "stateRevision": {
+      "minimum": 1,
+      "title": "Staterevision",
+      "type": "integer"
+    },
+    "transitionId": {
+      "title": "Transitionid",
+      "type": "string"
+    },
+    "type": {
+      "enum": [
+        "plan.approved",
+        "approval.invalidated",
+        "run.started",
+        "run.paused",
+        "run.released",
+        "run.interrupted",
+        "stage.started",
+        "stage.passed",
+        "stage.failed",
+        "stage.blocked",
+        "verification.stale",
+        "item.completed",
+        "plan.completed",
+        "state.reconstructed",
+        "plan.archived"
+      ],
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "eventId",
+    "type",
+    "planId",
+    "stateRevision",
+    "transitionId",
+    "at",
+    "runId",
+    "itemId",
+    "data"
+  ],
+  "title": "One line of sinsekvo/.runtime/<plan-id>/events.jsonl",
+  "type": "object"
+}

@@ -1,5 +1,6 @@
 """``run start`` refuses an installation that is not synchronized, through the command line."""
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,12 @@ from tests.fixtures.engine import (
     write_demo_plan,
 )
 from tests.fixtures.fake import FakeOpenSpec
+from tests.fixtures.host import write_settings
 from tests.fixtures.plans import chained_items
 from tests.fixtures.snapshots import tree_snapshot
 
 APPLY_DEFINITION = ".claude/agents/sinsekvo-openspec-apply.md"
+VERIFY_SKILL = ".claude/skills/sinsekvo-verify"
 
 
 @pytest.fixture
@@ -147,3 +150,54 @@ def test_codex_adapter_without_mappings_blocks_a_start(approved_repo: Path) -> N
     stderr = _refused(approved_repo)
 
     assert "[routing.codex] missing Codex model mappings" in stderr
+
+
+# Unavailable workflow, model or mapping (AC-13, AC-24, AC-28)
+
+
+def test_deleted_verify_skill_blocks_doctor_and_start(approved_repo: Path) -> None:
+    """AC-13: a bundled Sinsekvo skill is missing."""
+    shutil.rmtree(approved_repo / VERIFY_SKILL)
+
+    doctor = run_cli("doctor", cwd=approved_repo)
+
+    assert doctor.returncode == 4, doctor.stdout + doctor.stderr
+    assert f"{VERIFY_SKILL}/SKILL.md" in doctor.stdout + doctor.stderr
+    stderr = _refused(approved_repo)
+    assert f"{VERIFY_SKILL}/SKILL.md" in stderr
+    assert state_of(approved_repo)["runs"] == []
+
+
+def test_restricted_model_list_blocks_a_start(approved_repo: Path, home_dir: Path) -> None:
+    """AC-24: the host's settings exclude a routed model; nothing falls back silently."""
+    write_settings(home_dir / ".claude" / "settings.json", {"availableModels": ["sonnet"]})
+
+    stderr = _refused(approved_repo)
+
+    assert "[host.overrides]" in stderr
+    assert "availableModels=sonnet" in stderr
+    assert "the configured models fable, opus are not permitted" in stderr
+    assert "(stages: explore, propose, apply, verify, archive)" in stderr
+    assert state_of(approved_repo)["runs"] == []
+
+
+def test_codex_provider_without_mappings_blocks_a_start(approved_repo: Path) -> None:
+    """AC-28: Codex is the provider and ``codex.models`` maps no stage."""
+    set_config(approved_repo, ("agent", "provider"), "codex", sync=False)
+    commit_all(approved_repo)
+    missing = "missing Codex model mappings for stages: explore, propose, apply, verify, archive"
+
+    doctor = run_cli("doctor", cwd=approved_repo)
+    stderr = _refused(approved_repo)
+
+    assert doctor.returncode == 4
+    assert missing in doctor.stdout
+    assert f"[routing.stages] {missing}" in stderr
+    assert state_of(approved_repo)["runs"] == []
+    # The views still show the plan; the routing problem is the environment's.
+    status = run_cli("status", "demo", "--json", cwd=approved_repo)
+    assert (status.returncode, status.json()["status"]) == (0, "approved"), status.stderr
+    reconciled = run_cli("run", "reconcile", "demo", "--json", cwd=approved_repo)
+    assert reconciled.returncode == 0, reconciled.stderr
+    (entry,) = run_cli("list", "--json", cwd=approved_repo).json()["plans"]
+    assert (entry["status"], entry["completedItems"], entry["totalItems"]) == ("approved", 0, 3)

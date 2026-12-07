@@ -26,8 +26,9 @@ class Version:
         match = _VERSION.fullmatch(text.strip())
         if match is None:
             raise IncompatibleEnvironmentError(
-                f"OpenSpec reported an unrecognized version: {text.strip()!r}",
+                "OpenSpec reported an unrecognized version",
                 code="openspec.version_unreadable",
+                detail=repr(text.strip()),
                 remediation=f"install an OpenSpec release in the range {SUPPORTED_RANGE}",
             )
         return cls(int(match.group(1)), int(match.group(2)), int(match.group(3)))

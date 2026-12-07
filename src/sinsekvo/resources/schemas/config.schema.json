@@ -1,0 +1,281 @@
+{
+  "$defs": {
+    "AgentSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "delegation": {
+          "const": "native-subagent",
+          "title": "Delegation",
+          "type": "string"
+        },
+        "provider": {
+          "enum": [
+            "claude-code",
+            "codex"
+          ],
+          "title": "Provider",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "delegation"
+      ],
+      "title": "AgentSettings",
+      "type": "object"
+    },
+    "CodexSettings": {
+      "additionalProperties": false,
+      "description": "The explicit Codex mapping. It has no defaults: Claude models never reach Codex.",
+      "properties": {
+        "models": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CodexStageModel"
+          },
+          "propertyNames": {
+            "enum": [
+              "explore",
+              "propose",
+              "apply",
+              "verify",
+              "archive"
+            ]
+          },
+          "title": "Models",
+          "type": "object"
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "title": "CodexSettings",
+      "type": "object"
+    },
+    "CodexStageModel": {
+      "additionalProperties": false,
+      "description": "The Codex model and reasoning effort of one stage.\n\nThe effort is any token: Codex's levels depend on the model and the client,\nso it is passed on unchanged.",
+      "properties": {
+        "effort": {
+          "title": "Effort",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "effort"
+      ],
+      "title": "CodexStageModel",
+      "type": "object"
+    },
+    "ExecutionSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_dirty_worktree": {
+          "title": "Allow Dirty Worktree",
+          "type": "boolean"
+        },
+        "archive_plan_automatically": {
+          "title": "Archive Plan Automatically",
+          "type": "boolean"
+        },
+        "max_attempts_per_stage": {
+          "minimum": 1,
+          "title": "Max Attempts Per Stage",
+          "type": "integer"
+        },
+        "stop_on_failure": {
+          "title": "Stop On Failure",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max_attempts_per_stage",
+        "stop_on_failure",
+        "allow_dirty_worktree",
+        "archive_plan_automatically"
+      ],
+      "title": "ExecutionSettings",
+      "type": "object"
+    },
+    "OpenSpecModels": {
+      "additionalProperties": false,
+      "properties": {
+        "apply": {
+          "$ref": "#/$defs/StageModel"
+        },
+        "archive": {
+          "$ref": "#/$defs/StageModel"
+        },
+        "explore": {
+          "$ref": "#/$defs/StageModel"
+        },
+        "propose": {
+          "$ref": "#/$defs/StageModel"
+        }
+      },
+      "required": [
+        "explore",
+        "propose",
+        "apply",
+        "archive"
+      ],
+      "title": "OpenSpecModels",
+      "type": "object"
+    },
+    "OpenSpecSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "executable": {
+          "title": "Executable",
+          "type": "string"
+        },
+        "models": {
+          "$ref": "#/$defs/OpenSpecModels"
+        },
+        "profile": {
+          "title": "Profile",
+          "type": "string"
+        },
+        "root": {
+          "title": "Root",
+          "type": "string"
+        },
+        "schema": {
+          "const": "spec-driven",
+          "title": "Schema",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root",
+        "executable",
+        "profile",
+        "schema",
+        "models"
+      ],
+      "title": "OpenSpecSettings",
+      "type": "object"
+    },
+    "StageModel": {
+      "additionalProperties": false,
+      "description": "The requested model and reasoning effort of one stage.",
+      "properties": {
+        "effort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "title": "Effort",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "effort"
+      ],
+      "title": "StageModel",
+      "type": "object"
+    },
+    "VerificationSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "effort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "title": "Effort",
+          "type": "string"
+        },
+        "final_checks": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Final Checks",
+          "type": "array"
+        },
+        "item_checks": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Item Checks",
+          "type": "array"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "effort",
+        "item_checks",
+        "final_checks"
+      ],
+      "title": "VerificationSettings",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The fully resolved ``sinsekvo/config.yaml``.",
+  "properties": {
+    "agent": {
+      "$ref": "#/$defs/AgentSettings"
+    },
+    "codex": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CodexSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "execution": {
+      "$ref": "#/$defs/ExecutionSettings"
+    },
+    "openspec": {
+      "$ref": "#/$defs/OpenSpecSettings"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "verification": {
+      "$ref": "#/$defs/VerificationSettings"
+    }
+  },
+  "required": [
+    "schema_version",
+    "openspec",
+    "agent",
+    "execution",
+    "verification"
+  ],
+  "title": "sinsekvo/config.yaml after defaults are applied",
+  "type": "object"
+}

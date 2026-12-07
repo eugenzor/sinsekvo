@@ -78,6 +78,21 @@ class RuntimePaths:
         """``path`` relative to the repository root, with forward slashes."""
         return self.layout.relative(path)
 
+    def has_records(self) -> bool:
+        """Whether the plan's directory holds an event, an evidence file or an intent record.
+
+        Empty directories are no record; a directory that cannot be read counts as one.
+        """
+        try:
+            if self.events.is_file() and self.events.stat().st_size > 0:
+                return True
+            return any(
+                directory.is_dir() and any(directory.iterdir())
+                for directory in (self.evidence_dir, self.intents_dir)
+            )
+        except OSError:
+            return True
+
     def evidence_path(self, item_id: str | None, stage: str, attempt: int) -> Path:
         """The suggested evidence file of an attempt; ``None`` stands for the final stage."""
         return self.evidence_dir / f"{target_prefix(item_id)}-{stage}-{attempt}.json"

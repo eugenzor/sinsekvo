@@ -71,6 +71,19 @@ class FakeOpenSpec:
         )
         self._save()
 
+    def set_noise(self, marker: str) -> None:
+        """Print ``marker`` on stderr in every call and beside the output of a failing call."""
+        self._scenario["noise"] = marker
+        self._save()
+
+    def noisy_failures(self, actor: str | None = None) -> list[list[str]]:
+        """The failing calls by ``actor`` whose output carried the noise marker."""
+        log = self.state_dir / "noisy-failures.jsonl"
+        if not log.exists():
+            return []
+        entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        return [entry["argv"] for entry in entries if entry.get("actor") == actor]
+
     def _entries(self) -> list[dict[str, Any]]:
         log = self.state_dir / "invocations.jsonl"
         if not log.exists():

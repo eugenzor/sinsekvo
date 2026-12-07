@@ -119,7 +119,8 @@ def test_unparseable_version_quotes_the_output(
     error = _incompatible(adapter.detect_version)
 
     assert error.code == "openspec.version_unreadable"
-    assert "'OpenSpec two'" in error.message
+    assert error.detail == "'OpenSpec two'"
+    assert "OpenSpec two" not in error.message
 
 
 def test_failing_version_command(adapter: OpenSpecAdapter, fake_openspec: FakeOpenSpec) -> None:
@@ -128,7 +129,8 @@ def test_failing_version_command(adapter: OpenSpecAdapter, fake_openspec: FakeOp
     error = _incompatible(adapter.detect_version)
 
     assert error.code == "openspec.version_unreadable"
-    assert "node: not found" in error.message
+    assert error.detail == "'node: not found'"
+    assert "node: not found" not in error.message
 
 
 # Structured reads

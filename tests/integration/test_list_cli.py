@@ -418,3 +418,53 @@ def test_each_plan_file_is_read_at_most_twice(
 
     assert len(rows) == 30
     assert max(reads.values()) <= 2
+
+
+def test_one_listing_of_pending_interrupted_completed_and_archived_plans(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """AC-29: scope, verified counts, relative activity, completion date and order at once."""
+    configure_checks(initialized_repo)
+    write_plan(initialized_repo, "idle", render_plan("idle", chained_items(2, "idle")))
+    _metadata(initialized_repo, "idle", _stamp(days=1), _stamp(hours=2, minutes=5))
+    done = _agent_for(initialized_repo, fake_openspec, "done", 1)
+    assert done.drive().next["disposition"] == "completed"
+    assert done.release().returncode == 0
+    gone = _agent_for(initialized_repo, fake_openspec, "gone", 1)
+    assert gone.drive().next["disposition"] == "completed"
+    assert gone.release().returncode == 0
+    assert run_cli("archive", "gone", cwd=initialized_repo).returncode == 0
+    wip = _agent_for(initialized_repo, fake_openspec, "wip", 3)
+    complete_through(wip, "001")
+    wip.end_session()
+
+    entries = _entries(initialized_repo)
+    text = _list(initialized_repo, env={"TZ": "UTC"})
+
+    assert [entry["id"] for entry in entries] == ["wip", "idle", "done"]
+    summary = {
+        entry["id"]: (entry["status"], entry["completedItems"], entry["totalItems"])
+        for entry in entries
+    }
+    assert summary == {
+        "wip": ("interrupted", 1, 3),
+        "idle": ("proposed", 0, 2),
+        "done": ("completed", 1, 1),
+    }
+    completed_at = entries[2]["completedAt"]
+    assert completed_at is not None
+    assert completed_at.endswith("Z")
+    assert entries[0]["completedAt"] is None
+    assert entries[1]["completedAt"] is None
+    assert text.returncode == 0, text.stderr
+    rows = text.stdout.splitlines()[1:]
+    assert [row.split()[0] for row in rows] == ["wip", "idle", "done"]
+    assert rows[0].split()[1:6] == ["1/3", "items", "just", "now", "interrupted"]
+    assert rows[1].split()[1:5] == ["0/2", "items", "2h", "ago"]
+    day = datetime.fromisoformat(completed_at)
+    assert rows[2].split()[1:] == [
+        "\N{CHECK MARK}",
+        "Complete",
+        f"{day.day}/{day.month}/{day.year}",
+    ]
+    assert "gone" not in text.stdout

@@ -335,7 +335,7 @@ Operating rules (they apply to every stage of this item):
 
 ### 007 — Release readiness: acceptance audit, packaging and documentation
 
-- [ ] Complete
+- [x] Complete
 - Change ID: sv-sinsekvo-mvp-007-release-readiness
 - Depends on: 006
 

@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One intent record.",
+  "properties": {
+    "attempt": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Attempt"
+    },
+    "changeId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Changeid"
+    },
+    "intentId": {
+      "title": "Intentid",
+      "type": "string"
+    },
+    "itemId": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Itemid"
+    },
+    "operation": {
+      "enum": [
+        "create-change",
+        "implement-change",
+        "archive-change",
+        "complete-item",
+        "record-completion",
+        "archive-plan"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "planDigest": {
+      "title": "Plandigest",
+      "type": "string"
+    },
+    "planId": {
+      "title": "Planid",
+      "type": "string"
+    },
+    "preOperation": {
+      "additionalProperties": true,
+      "title": "Preoperation",
+      "type": "object"
+    },
+    "recordedAt": {
+      "title": "Recordedat",
+      "type": "string"
+    },
+    "runId": {
+      "title": "Runid",
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "stage": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Stage"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "intentId",
+    "operation",
+    "planId",
+    "planDigest",
+    "itemId",
+    "changeId",
+    "stage",
+    "attempt",
+    "runId",
+    "recordedAt",
+    "preOperation"
+  ],
+  "title": "sinsekvo/.runtime/<plan-id>/intents/<name>.json",
+  "type": "object"
+}

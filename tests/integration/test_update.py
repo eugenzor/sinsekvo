@@ -1,7 +1,9 @@
 """``sinsekvo update`` with synthetic releases, driven in process."""
 
 import json
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -10,12 +12,15 @@ import pytest
 import sinsekvo
 from sinsekvo.core.hashing import sha256_digest
 from sinsekvo.core.paths import ProjectLayout
-from sinsekvo.installer.bundle import Bundle
+from sinsekvo.installer.bundle import Bundle, load_bundle
 from sinsekvo.installer.initialize import initialize
 from sinsekvo.persistence.lock import acquire, new_run_credentials
+from sinsekvo.resources import resource_root
+from tests.fixtures.agent import prepare
 from tests.fixtures.bundles import skill_text, upgrade_to_v2
 from tests.fixtures.cli import CliResult, invoke_cli
 from tests.fixtures.fake import FakeOpenSpec
+from tests.fixtures.plans import chained_items
 from tests.fixtures.processes import dead_pid, living_process
 from tests.fixtures.repos import install_required_skills
 from tests.fixtures.runtime import MOMENT
@@ -28,6 +33,7 @@ APPLY_DEFINITION = ".claude/agents/sinsekvo-openspec-apply.md"
 RESUME_SKILL = ".claude/skills/sinsekvo-resume/SKILL.md"
 RESUME_WRAPPER = ".claude/commands/sinsekvo/resume.md"
 OLD_VERIFY = ".claude/agents/sinsekvo-openspec-verify.md"
+NEXT_VERSION = "0.2.0"
 CODEX_MAPPING = "codex:\n  models:\n" + "".join(
     f"    {stage}: {{model: gpt-6.2-sol, effort: high}}\n"
     for stage in ("explore", "propose", "apply", "verify", "archive")
@@ -650,3 +656,94 @@ def test_codex_mappings_missing_then_supplied(
     assert advice["codex"]["restart"] == "required"
     assert "trust" in advice["codex"]["message"]
     assert _update(openspec_repo, "--check").returncode == 0
+
+
+# A real run (AC-25)
+
+_UPDATE_WITH_BUNDLE = """
+import sys
+from pathlib import Path
+
+from sinsekvo.installer import bundle
+
+directory, version = Path(sys.argv[1]), sys.argv[2]
+bundle.packaged_bundle = lambda: bundle.load_bundle(directory, version)
+
+from sinsekvo.cli import app
+
+app(sys.argv[3:], prog_name="sinsekvo")
+"""
+
+
+def _newer_release(directory: Path) -> Path:
+    """The packaged bundle with ``sinsekvo-apply`` raised to version 2."""
+    source = Path(str(resource_root()))
+    shutil.copytree(source, directory, ignore=shutil.ignore_patterns("__pycache__"))
+    index_path = directory / "index.json"
+    index = json.loads(index_path.read_bytes())
+    for skill in index["skills"]:
+        if skill["name"] == "sinsekvo-apply":
+            skill["version"] = "2"
+    index_path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    skill = directory / "skills" / "sinsekvo-apply" / "SKILL.md"
+    text = skill.read_text(encoding="utf-8").replace('  version: "1"\n', '  version: "2"\n', 1)
+    skill.write_text(text + "\nVersion 2 of this skill.\n", encoding="utf-8")
+    return directory
+
+
+def _update_process(repo: Path, bundle_dir: Path) -> CliResult:
+    """``sinsekvo update --json`` in its own process, with ``bundle_dir`` as installed bundle."""
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _UPDATE_WITH_BUNDLE,
+            str(bundle_dir),
+            NEXT_VERSION,
+            "update",
+            "--json",
+        ],
+        cwd=repo,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+    return CliResult(completed.returncode, completed.stdout, completed.stderr)
+
+
+def _files(repo: Path) -> dict[str, tuple[bytes | str, int]]:
+    """Every file with its content and modification time.
+
+    Directory times are left out: a refused lock acquisition creates and removes
+    its temporary file in the runtime directory.
+    """
+    return {key: value for key, value in tree_snapshot(repo).items() if value[0] != "<dir>"}
+
+
+def test_update_is_refused_during_a_run_started_by_run_start(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec, chained_items(1), in_process=False)
+    assert agent.session_alive
+    bundle_dir = _newer_release(tmp_path / "bundle-next")
+    load_bundle(bundle_dir, NEXT_VERSION)
+    runtime = initialized_repo / "sinsekvo" / ".runtime" / "demo"
+    managed = [entry["path"] for entry in _manifest(initialized_repo)["assets"]]
+    assert APPLY_SKILL in managed
+    before = _files(initialized_repo)
+    state, events = (runtime / "state.json").read_bytes(), (runtime / "events.jsonl").read_bytes()
+
+    result = _update_process(initialized_repo, bundle_dir)
+
+    assert result.returncode == 5, result.stdout + result.stderr
+    assert result.json()["error"]["code"] == "lock.held"
+    assert (runtime / "state.json").read_bytes() == state
+    assert (runtime / "events.jsonl").read_bytes() == events
+    assert _files(initialized_repo) == before
+    # The same update applies once the run has paused: the refusal was the lock's.
+    assert agent.pause().returncode == 0
+    applied = _update_process(initialized_repo, bundle_dir)
+    assert applied.returncode == 0, applied.stderr
+    assert (initialized_repo / APPLY_SKILL).read_bytes().endswith(b"Version 2 of this skill.\n")
