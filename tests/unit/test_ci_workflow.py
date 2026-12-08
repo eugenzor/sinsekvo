@@ -307,3 +307,35 @@ def test_publishing_check_fails_on_an_altered_workflow() -> None:
         "job test sets its own permissions",
         "job audit publishes: uv publish",
     ]
+
+
+# Action references
+
+_EXACT_RELEASE = re.compile(r"[\w.-]+/[\w.-]+@v\d+\.\d+\.\d+")
+
+
+def action_pin_problems(workflow: dict[Any, Any]) -> list[str]:
+    """Every ``uses`` reference that is not pinned to an exact release tag."""
+    return [
+        f"job {name} uses {step['uses']}, not an exact release tag"
+        for name, job in workflow["jobs"].items()
+        for step in job["steps"]
+        if "uses" in step and not _EXACT_RELEASE.fullmatch(step["uses"])
+    ]
+
+
+def test_every_action_is_pinned_to_an_exact_release_tag() -> None:
+    assert action_pin_problems(_workflow()) == []
+
+
+def test_action_pin_check_fails_on_an_altered_workflow() -> None:
+    altered = _workflow()
+    for step in altered["jobs"]["test"]["steps"]:
+        if step.get("uses", "").startswith("astral-sh/setup-uv@"):
+            step["uses"] = "astral-sh/setup-uv@v10"
+    altered["jobs"]["audit"]["steps"][0]["uses"] = "actions/checkout"
+
+    assert action_pin_problems(altered) == [
+        "job test uses astral-sh/setup-uv@v10, not an exact release tag",
+        "job audit uses actions/checkout, not an exact release tag",
+    ]
