@@ -1,0 +1,33 @@
+schema_version: 1
+openspec:
+  root: openspec
+  executable: openspec
+  profile: core
+  schema: spec-driven
+  models:
+    explore:
+      model: fable
+      effort: high
+    propose:
+      model: fable
+      effort: high
+    apply:
+      model: opus
+      effort: medium
+    archive:
+      model: opus
+      effort: medium
+agent:
+  provider: claude-code
+  delegation: native-subagent
+execution:
+  max_attempts_per_stage: 2
+  stop_on_failure: true
+  allow_dirty_worktree: false
+  archive_plan_automatically: false
+verification:
+  model: fable
+  effort: high
+  # Define project-specific executable and argument arrays after initialization.
+  item_checks: []
+  final_checks: []

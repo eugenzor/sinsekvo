@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "packageVersion": "0.1.0",
+  "configDigest": "sha256:53fa658283e69cdb8aead1450128713508d9e95c570ccbf3c6018a88de86a9c1",
+  "adapters": [
+    "claude-code"
+  ],
+  "assets": [
+    {
+      "adapter": "claude-code",
+      "kind": "agent",
+      "name": "sinsekvo-openspec-apply",
+      "version": "2",
+      "path": ".claude/agents/sinsekvo-openspec-apply.md",
+      "digest": "sha256:a9e9f83e595bd671f16e4b9bbca6b544ec012a2f9ae1c251c72de94a62738e6a"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "agent",
+      "name": "sinsekvo-openspec-archive",
+      "version": "2",
+      "path": ".claude/agents/sinsekvo-openspec-archive.md",
+      "digest": "sha256:705e13bb336f5a7085c7faf8fb1ee21180df0a4180d3405ce75f30a1a21429c0"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "agent",
+      "name": "sinsekvo-openspec-explore",
+      "version": "2",
+      "path": ".claude/agents/sinsekvo-openspec-explore.md",
+      "digest": "sha256:199fcd837276e0cd8d5747d9780c6d32b4eb07ab5e56613975ed931b0eb39014"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "agent",
+      "name": "sinsekvo-openspec-propose",
+      "version": "2",
+      "path": ".claude/agents/sinsekvo-openspec-propose.md",
+      "digest": "sha256:0b876a26893a6fdb07d6a380fef7edf3d9cb4fc7d705e4cfce0364db930f80ef"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "agent",
+      "name": "sinsekvo-verify",
+      "version": "2",
+      "path": ".claude/agents/sinsekvo-verify.md",
+      "digest": "sha256:47306881c32bd950dbdaf9144eb36b69b68366efa70683bb537b458f4d24264b"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "command",
+      "name": "apply",
+      "version": "1",
+      "path": ".claude/commands/sinsekvo/apply.md",
+      "digest": "sha256:3302c3a23f15c278b23b4f1a3da9f6f1f2b84a9057e48001a9562fc43ffa2daf"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "command",
+      "name": "archive",
+      "version": "1",
+      "path": ".claude/commands/sinsekvo/archive.md",
+      "digest": "sha256:924e9b3138bd61f61dde2a026e7782eb74a078850b2aabd0c94febb909d1557a"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "command",
+      "name": "explore",
+      "version": "1",
+      "path": ".claude/commands/sinsekvo/explore.md",
+      "digest": "sha256:71a85894ab5a57a208fd5fdc6521037ea31b1ae178e9ed5a9e7cde41d9eaba56"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "command",
+      "name": "propose",
+      "version": "1",
+      "path": ".claude/commands/sinsekvo/propose.md",
+      "digest": "sha256:98f97b01855c29f51035dfae9148a6f87d816d0bf5b0cdd2abed5a39cb35d844"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "command",
+      "name": "status",
+      "version": "1",
+      "path": ".claude/commands/sinsekvo/status.md",
+      "digest": "sha256:b3f95fe6d936b0e81552fae507c00a94fc45ae673e0ee16bdc00372fe0570187"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "skill",
+      "name": "sinsekvo-apply",
+      "version": "1",
+      "path": ".claude/skills/sinsekvo-apply/SKILL.md",
+      "digest": "sha256:e085c993e9e249a1e8034426e15b77011b00620b558a075f248bc2ea7cb0f0b5"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "skill",
+      "name": "sinsekvo-archive",
+      "version": "1",
+      "path": ".claude/skills/sinsekvo-archive/SKILL.md",
+      "digest": "sha256:232e63b308716698b5e3a30a5aeb2627efae2d9c791703b4eea9dea5b957d844"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "skill",
+      "name": "sinsekvo-explore",
+      "version": "1",
+      "path": ".claude/skills/sinsekvo-explore/SKILL.md",
+      "digest": "sha256:15573af2bf1bf97ec234b413f3b908145b41d636369001d6a1358db69c66344f"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "skill",
+      "name": "sinsekvo-propose",
+      "version": "1",
+      "path": ".claude/skills/sinsekvo-propose/SKILL.md",
+      "digest": "sha256:1e17357bf93f79fb54e406acabd4bd9d19cd9bf6564f8c365a626ed3a67d3372"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "skill",
+      "name": "sinsekvo-status",
+      "version": "1",
+      "path": ".claude/skills/sinsekvo-status/SKILL.md",
+      "digest": "sha256:7a440185985d10df518603badea01549e739198ae10acc4bfee095f0410a5e25"
+    },
+    {
+      "adapter": "claude-code",
+      "kind": "skill",
+      "name": "sinsekvo-verify",
+      "version": "1",
+      "path": ".claude/skills/sinsekvo-verify/SKILL.md",
+      "digest": "sha256:e4d4a310588a865f73e43292a875c28b271095aee5205b4b26b8dd01c22757cc"
+    }
+  ]
+}
