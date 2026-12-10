@@ -9,10 +9,12 @@ WORKERS = (
     "sinsekvo-verify",
     "sinsekvo-openspec-archive",
 )
-SKILL_VERSION = "1"
 COMMAND_VERSION = "1"
 AGENT_VERSION = "2"
-SKILL_VERSIONS = dict.fromkeys(SKILLS, SKILL_VERSION)
+# The apply and archive skills are at version 2 since they commit a plan's progress.
+SKILL_VERSIONS = {
+    skill: "2" if skill in ("sinsekvo-apply", "sinsekvo-archive") else "1" for skill in SKILLS
+}
 
 
 def claude_code_assets() -> list[dict[str, str]]:
@@ -22,7 +24,7 @@ def claude_code_assets() -> list[dict[str, str]]:
             {
                 "kind": "skill",
                 "name": skill,
-                "version": SKILL_VERSION,
+                "version": SKILL_VERSIONS[skill],
                 "path": f".claude/skills/{skill}/SKILL.md",
             }
             for skill in SKILLS

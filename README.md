@@ -87,6 +87,17 @@ sinsekvo update --check
 sinsekvo update
 ```
 
+An upgrade that changes a bundled skill or adds a configuration key changes what a run records
+about its skills and configuration. A plan that is in progress then asks once, at its next
+`sinsekvo run start`, for `--acknowledge-provenance <digest>` with the digest the refusal names;
+its earlier runs are not rewritten.
+
+Apply and Archive commit a plan's progress, so your agent host must allow the two commands
+`git add` and `git commit` (in Claude Code, the permission rules `Bash(git add:*)` and
+`Bash(git commit:*)`). Without them the run ends after the first completed item and reports the
+commit it could not make. To run a plan without commits, set `execution.auto_commit: false` in
+`sinsekvo/config.yaml`.
+
 ## Quick start
 
 In Claude Code, inside an initialized repository:
@@ -105,7 +116,8 @@ until you are satisfied, then:
 ```
 
 Apply shows the plan's revision, item count and digest and approves exactly that content. It then
-works through the items one at a time. Check on it from any shell:
+works through the items one at a time and commits each one when it is completed. Check on it from
+any shell:
 
 ```bash
 sinsekvo list
@@ -127,9 +139,9 @@ wrappers give them the names below in Claude Code.
 | --- | --- | --- |
 | `/sinsekvo:explore` | `sinsekvo-explore` | Investigates the initiative and writes `exploration.md`: the problem, the current and target state, options, constraints, decisions and open questions. It changes no application code and creates no OpenSpec change. |
 | `/sinsekvo:propose` | `sinsekvo-propose` | Writes `proposal.md` and `plan.md`: ordered, independently verifiable items, each with a change ID, dependencies, acceptance criteria and one prompt. The plan must pass `sinsekvo plan validate <plan-id>`. Nothing is applied. |
-| `/sinsekvo:apply` | `sinsekvo-apply` | Approves the reviewed plan and drives it: for each item the workers explore, propose, apply, verify and archive its OpenSpec change, and the command line checks each step and ticks the item's box after the archive is confirmed. After the last item comes a final verification of the whole initiative. |
+| `/sinsekvo:apply` | `sinsekvo-apply` | Approves the reviewed plan and drives it: for each item the workers explore, propose, apply, verify and archive its OpenSpec change, and the command line checks each step and ticks the item's box after the archive is confirmed. After the last item comes a final verification of the whole initiative. Each completed item and the accepted final result are committed with a one-line message the command line supplies, unless `execution.auto_commit` is `false` or the plan started with uncommitted changes. |
 | `/sinsekvo:status` | `sinsekvo-status` | Explains the progress of a plan from `sinsekvo status <plan-id>`: completed items, the current stage, blockers, drift and the next action. It changes nothing. |
-| `/sinsekvo:archive` | `sinsekvo-archive` | Moves a completed and accepted plan to `sinsekvo/archive/` with `sinsekvo archive <plan-id>`. OpenSpec's own archives are not touched. |
+| `/sinsekvo:archive` | `sinsekvo-archive` | Moves a completed and accepted plan to `sinsekvo/archive/` with `sinsekvo archive <plan-id>` and commits the move when the worktree holds nothing else. OpenSpec's own archives are not touched. |
 
 Each stage of an item runs in its own worker, a native subagent with its own model and effort:
 `sinsekvo-openspec-explore`, `sinsekvo-openspec-propose`, `sinsekvo-openspec-apply` and
@@ -157,7 +169,7 @@ standard output; diagnostics go to standard error. No command asks for interacti
 | `sinsekvo doctor` | Diagnose the environment: Git, OpenSpec and its version, the OpenSpec workflows, the configuration, the installed assets and host settings that would override the configured models. Writes nothing. |
 | `sinsekvo list` | List every plan that is not archived, with its verified item count and its last activity or completion date. |
 | `sinsekvo status <plan-id>` | Show a plan's progress, the current stage, blockers, the drift between its records and the repository, and the next action. Read-only. |
-| `sinsekvo archive <plan-id>` | Move a completed plan to `sinsekvo/archive/YYYY-MM-DD-<plan-id>/`. Refuses a plan whose final verification has not passed. |
+| `sinsekvo archive <plan-id>` | Move a completed plan to `sinsekvo/archive/YYYY-MM-DD-<plan-id>/`. Refuses a plan whose final verification has not passed. With `--json`, the member `commit` holds the message `Archive plan <plan-id>` when the command moved the plan and the plan is committed, otherwise `null`. |
 
 ### Plans
 
@@ -174,10 +186,10 @@ type them; they are listed so you can follow what the agent does.
 
 | Command | Purpose |
 | --- | --- |
-| `sinsekvo run start <plan-id>` | Start or continue a run: preflight checks, approval check, reconciliation and the repository lock. Prints the run ID and, once, the run token. `--owner-pid` names the long-lived agent process the run belongs to; `--approve-baseline` accepts uncommitted changes present at the first start; `--acknowledge-provenance <digest>` accepts changed routing or skills; `--take-over-lock <lock-id>` confirms an ambiguous lock owner is gone. |
+| `sinsekvo run start <plan-id>` | Start or continue a run: preflight checks, approval check, reconciliation and the repository lock. Prints the run ID and, once, the run token. `--owner-pid` names the long-lived agent process the run belongs to; `--approve-baseline` accepts uncommitted changes present at the first start; `--acknowledge-provenance <digest>` accepts changed routing or skills; `--take-over-lock <lock-id>` confirms an ambiguous lock owner is gone. With `--json`, the member `autoCommit` says whether the agent commits the progress of this run: `true` when `execution.auto_commit` is `true` and the plan's first start found a clean worktree, `false` otherwise, `null` when no run was started. |
 | `sinsekvo run next <plan-id> --run-id <run-id>` | The next item and stage with its worker, model and effort, or a terminal disposition. |
 | `sinsekvo run context <plan-id> <item-id>` | The item's prompt, criteria, dependencies, change ID, earlier outcomes and evidence path; `--final` gives the context of the final verification. |
-| `sinsekvo run transition <plan-id> <item-id> --run-id <run-id> --run-token <token> --expected-revision <n> --stage <stage> --outcome <outcome>` | Record that a stage started, passed, failed or blocked (`--outcome` is `started`, `passed`, `failed` or `blocked`; `--stage` is `explore`, `propose`, `apply`, `verify` or `archive`). A finished stage names its `--evidence` file; `--observed-model` and `--observed-effort` record what the host reported. The archive stage's success completes the item and ticks its box. `--final` addresses the final verification. |
+| `sinsekvo run transition <plan-id> <item-id> --run-id <run-id> --run-token <token> --expected-revision <n> --stage <stage> --outcome <outcome>` | Record that a stage started, passed, failed or blocked (`--outcome` is `started`, `passed`, `failed` or `blocked`; `--stage` is `explore`, `propose`, `apply`, `verify` or `archive`). A finished stage names its `--evidence` file; `--observed-model` and `--observed-effort` record what the host reported. The archive stage's success completes the item and ticks its box. `--final` addresses the final verification. With `--json`, the member `commit` holds the one-line message of the commit the agent now makes when the transition completed an item or the plan and the plan is committed, otherwise `null`. |
 | `sinsekvo run heartbeat <plan-id> --run-id <run-id> --run-token <token>` | Refresh the heartbeat of the active run's lock. |
 | `sinsekvo run pause <plan-id> --run-id <run-id> --run-token <token>` | End the active run cooperatively; a later `run start` continues it. |
 | `sinsekvo run release <plan-id> --run-id <run-id> --run-token <token>` | End the active run and release the repository lock; progress is kept. |
@@ -219,7 +231,7 @@ describes the structure, not the rules the command line checks in code.
 | `openspec.models.propose.effort` | `high` | Effort of the propose worker. |
 | `openspec.models.apply.model` | `opus` | Model of the apply worker. |
 | `openspec.models.apply.effort` | `medium` | Effort of the apply worker. |
-| `openspec.models.archive.model` | `opus` | Model of the archive worker. |
+| `openspec.models.archive.model` | `sonnet` | Model of the archive worker. |
 | `openspec.models.archive.effort` | `medium` | Effort of the archive worker. |
 | `agent.provider` | `claude-code` | The agent host that runs the workflows: `claude-code` or `codex`. |
 | `agent.delegation` | `native-subagent` | How stages are delegated. Only `native-subagent` is accepted. |
@@ -227,6 +239,7 @@ describes the structure, not the rules the command line checks in code.
 | `execution.stop_on_failure` | `true` | Stop at the first blocked item. Only `true` is accepted. |
 | `execution.allow_dirty_worktree` | `false` | Allow the first start with uncommitted changes outside the plan directory; they are recorded as the baseline (as `run start --approve-baseline` does once). |
 | `execution.archive_plan_automatically` | `false` | Archive the plan to `sinsekvo/archive/` as soon as its final verification passes. |
+| `execution.auto_commit` | `true` | Have the agent commit after every completed item, after the accepted final verification and after the plan is archived, each with a one-line message the command line supplies. A plan that started with uncommitted changes is never committed. |
 | `verification.model` | `fable` | Model of the verify worker, for items and for the final verification. It never inherits the apply settings. |
 | `verification.effort` | `high` | Effort of the verify worker. |
 | `verification.item_checks` | `[]` | Checks run for every item, each an argument array such as `["uv", "run", "pytest"]`. |
@@ -296,7 +309,11 @@ machine restarts. Sinsekvo is built so that this loses no verified work and neve
   under its permissions, and the command line accepts a verification only when its evidence names
   exactly those arrays with exit code 0 (DEV-30).
 - **Read-only Git.** The command line runs only read-only Git commands. It never commits, resets,
-  cleans, checks out, stashes, pushes or deletes your files; uncommitted work is preserved.
+  cleans, checks out, stashes, pushes or deletes your files; uncommitted work is preserved. The
+  commits of a plan's progress are made by your agent, under its permissions, with two fixed
+  commands: `git add -A` and `git commit -m "<message>"`. The command line only names the moment
+  and the one-line message, and it names none for a plan that started with uncommitted changes,
+  so your own work is never staged with an item's. Workers never commit, and nothing is pushed.
 - **Validated input.** Plan IDs, item IDs and change IDs must be safe slugs; evidence paths must
   lie inside the plan's evidence directory, with links resolved. Every command checks them before
   it touches a file.
@@ -357,6 +374,22 @@ records every deviation from the specification with its reason. The ones you can
   `openspec.schema` and `agent.delegation` accept only their defaults (DEV-16).
 - With uncommitted changes at the first start, the baseline is recorded, but judging whether that
   work conflicts with the plan is yours (DEV-21).
+- The archive worker defaults to `sonnet` with effort `medium`, where the specification decided
+  `opus`; the bundled configuration differs from the specification's example in that value and in
+  the added key `execution.auto_commit`. A repository initialized earlier keeps the model its
+  `sinsekvo/config.yaml` names (DEV-32).
+- A plan's progress is committed by default, although the specification lists automatic commits
+  as a non-goal: the agent commits after every completed item, after the accepted final
+  verification and after the plan is archived, each time with a one-line message the command line
+  supplies and without any attribution of an AI or a tool. `execution.auto_commit: false`
+  switches the commits off, and a plan that started with uncommitted changes is never committed
+  (DEV-31).
+- The command line does not check that a commit was made. When the agent cannot commit (the host
+  denies the command, a commit hook rejects it), the run ends after that item and reports the
+  message; if you do not make the commit yourself, the next commit of the plan carries that work
+  as well, under the later item's message (DEV-31).
+- A commit stages everything Git does not ignore, including files a check generated; such files
+  belong in `.gitignore` (DEV-31).
 
 **Verification and reports**
 

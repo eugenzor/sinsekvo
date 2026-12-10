@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.bundle_rules import BYPASS_LITERALS, SETTINGS_LITERALS
+from tests.fixtures.bundle_rules import BYPASS_LITERALS, COMMIT_COMMANDS, SETTINGS_LITERALS
 from tests.fixtures.instructions import bundled_instructions, fences, instruction
 from tests.fixtures.sessions import conforming_state, interrupted_state
 from tests.smoke import phases
@@ -96,14 +96,32 @@ def test_allow_list_is_narrow(name: str) -> None:
         assert not argument.startswith(("*", ":*", "/", "~")), rule
     for wide in ("Bash", "Edit", "Write", "Bash(*)", "Edit(**)", "Bash(git:*)", "Bash(sinsekvo:*)"):
         assert wide not in rules, wide
-    writes = [rule for rule in rules if rule.startswith("Bash(git ")]
-    assert {rule.split()[1].split(":")[0] for rule in writes} <= {
-        "status",
-        "diff",
-        "log",
-        "show",
-        "ls-files",
-    }
+    git = {rule.split()[1].split(":")[0] for rule in rules if rule.startswith("Bash(git ")}
+    reading = {"status", "diff", "log", "show", "ls-files"}
+    # Only the phases whose skill commits may stage and commit; no phase may do anything else.
+    committing = name in ("apply-interrupted", "apply", "archive")
+    assert git - reading == ({"add", "commit"} if committing else set())
+
+
+def test_committing_phases_allow_exactly_the_two_commit_commands_of_the_skills() -> None:
+    files = bundled_instructions()
+    for phase, skill in (
+        ("apply-interrupted", "sinsekvo-apply"),
+        ("apply", "sinsekvo-apply"),
+        ("archive", "sinsekvo-archive"),
+    ):
+        rules = PHASES[phase].allowed_tools
+        assert rules[-2:] == phases.COMMIT_TOOLS == ("Bash(git add:*)", "Bash(git commit:*)")
+        body = instruction(files, "skill", skill).body
+        for command in COMMIT_COMMANDS:
+            assert command in body
+            prefix = " ".join(command.split()[:2])
+            assert f"Bash({prefix}:*)" in rules
+        # What the skill reads from Git is allowed as well.
+        for rule in ("Bash(git status:*)", "Bash(git log:*)"):
+            assert rule in rules
+    for phase in ("explore", "propose", "status-interrupted", "status-completed"):
+        assert not set(phases.COMMIT_TOOLS) & set(PHASES[phase].allowed_tools)
 
 
 def test_initiative_phases_may_only_write_the_plan_directory() -> None:
@@ -116,7 +134,15 @@ def test_initiative_phases_may_only_write_the_plan_directory() -> None:
         "Bash(sinsekvo list:*)",
         "Bash(sinsekvo status:*)",
     )
-    assert "Bash(sinsekvo archive:*)" in PHASES["archive"].allowed_tools
+    assert PHASES["archive"].allowed_tools == (
+        "Bash(sinsekvo list:*)",
+        "Bash(sinsekvo status:*)",
+        "Bash(sinsekvo archive:*)",
+        "Bash(git status:*)",
+        "Bash(git log:*)",
+        "Bash(git add:*)",
+        "Bash(git commit:*)",
+    )
 
 
 def test_apply_allows_every_command_of_the_apply_skill_and_no_other_sinsekvo_command() -> None:

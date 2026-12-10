@@ -35,7 +35,9 @@ The first release: the MVP of the Sinsekvo specification v0.5. It has not been p
 - **Bundled skills.** `sinsekvo-explore`, `sinsekvo-propose`, `sinsekvo-apply`,
   `sinsekvo-verify`, `sinsekvo-status` and `sinsekvo-archive`, the five command wrappers
   `/sinsekvo:explore`, `/sinsekvo:propose`, `/sinsekvo:apply`, `/sinsekvo:status` and
-  `/sinsekvo:archive`, and the five worker templates.
+  `/sinsekvo:archive`, and the five worker templates. The apply and archive skills commit each
+  completed item, the accepted final result and the archived plan with a one-line message from the
+  command line and without attribution (`execution.auto_commit`, on by default).
 - **Schemas.** JSON Schema documents for every file Sinsekvo persists, in
   `sinsekvo/resources/schemas/`.
 - **Supported environment.** Python 3.12, 3.13 and 3.14 on Linux and macOS; OpenSpec 2.2.0 to

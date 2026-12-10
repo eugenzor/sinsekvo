@@ -234,6 +234,8 @@ def test_local_timezone(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> 
     shutil.rmtree(initialized_repo / "sinsekvo" / ".runtime" / "demo")
     metadata = plan_file(initialized_repo).parent / "metadata.json"
     document = json.loads(metadata.read_text())
+    # A fixed completion needs a creation before it, whatever today's date is.
+    document["createdAt"] = "2026-12-09T09:00:00Z"
     document["completion"]["completedAt"] = "2026-12-09T22:30:00Z"
     document["updatedAt"] = "2026-12-09T22:30:00Z"
     metadata.write_text(json.dumps(document, indent=2) + "\n")

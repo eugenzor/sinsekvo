@@ -501,8 +501,8 @@ def test_packaged_skills_are_recorded(initialized_repo: Path, fake_openspec: Fak
     prepare(initialized_repo, fake_openspec)
 
     assert state_of(initialized_repo)["run"]["skillVersions"] == {
-        "sinsekvo-apply": "1",
-        "sinsekvo-archive": "1",
+        "sinsekvo-apply": "2",
+        "sinsekvo-archive": "2",
         "sinsekvo-explore": "1",
         "sinsekvo-propose": "1",
         "sinsekvo-status": "1",

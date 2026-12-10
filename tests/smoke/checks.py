@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from sinsekvo.execution.commits import archive_message, final_message, item_message
 from tests.smoke.stream import (
     AGENT_TOOL,
     PARENT,
@@ -44,7 +45,7 @@ DEFAULT_ROUTING: Final[Mapping[str, tuple[str, str]]] = {
     "propose": ("fable", "high"),
     "apply": ("opus", "medium"),
     "verify": ("fable", "high"),
-    "archive": ("opus", "medium"),
+    "archive": ("sonnet", "medium"),
 }
 STAGE_SKILLS: Final[Mapping[str, str]] = {
     "sinsekvo-openspec-explore": "openspec-explore",
@@ -705,3 +706,106 @@ def check_token_absent(files: Mapping[str, str], tokens: Sequence[str]) -> Check
         if any(token in content for token in tokens)
     ]
     return _result(name, problems, [f"{len(tokens)} token(s) searched in {len(files)} file(s)"])
+
+
+# Commits
+
+
+@dataclass(frozen=True)
+class Commit:
+    """One commit of the disposable repository: its hash and its whole recorded message."""
+
+    hash: str
+    message: str
+
+    @property
+    def subject(self) -> str:
+        return self.message.split("\n", 1)[0]
+
+    def to_json(self) -> dict[str, str]:
+        return {"hash": self.hash, "message": self.message}
+
+    @classmethod
+    def from_json(cls, document: Mapping[str, Any]) -> "Commit":
+        return cls(str(document["hash"]), str(document["message"]))
+
+
+def parse_commits(log: str) -> list[Commit]:
+    """The commits of ``git log -z --reverse --format=%H%n%B``, oldest first.
+
+    Git ends every message with a line break; anything else after the first
+    line stays in the message, so a second line or a trailer is seen.
+    """
+    commits = []
+    for entry in log.split("\0"):
+        identifier, _, message = entry.partition("\n")
+        if identifier.strip():
+            commits.append(Commit(identifier.strip(), message.rstrip("\n")))
+    return commits
+
+
+def announced_messages(
+    items: Sequence[Mapping[str, Any]],
+    plan_id: str,
+    *,
+    completed: int,
+    final: bool = False,
+    archived: bool = False,
+) -> list[str]:
+    """The messages the command line announces, in the order the commits are made.
+
+    One for each of the first ``completed`` items, then the one of the final
+    result and the one of the plan archive. They are built by the functions
+    the command line itself answers with.
+    """
+    messages = [item_message(item["title"], item["changeId"]) for item in items[:completed]]
+    if final:
+        messages.append(final_message(plan_id))
+    if archived:
+        messages.append(archive_message(plan_id))
+    return messages
+
+
+def check_commits(
+    commits: Sequence[Commit],
+    announced: Sequence[str],
+    porcelain: Sequence[str],
+    *,
+    what: str,
+    clean: bool = True,
+) -> CheckResult:
+    """The history after the setup commit holds exactly the announced commits.
+
+    Each commit has exactly the one-line message the command line announced
+    for it, without a trailer or any other second line, in the order of the
+    announcements. With ``clean`` the worktree holds no uncommitted change;
+    without it, it must hold some: the work of the item a killed session left.
+    """
+    name = f"commits: {what}"
+    problems = []
+    for commit in commits:
+        if "\n" in commit.message:
+            rest = commit.message.split("\n", 1)[1].strip()
+            problems.append(
+                f"commit {commit.hash[:7]} `{commit.subject}` has more than one line: {rest!r}"
+            )
+    subjects = [commit.subject for commit in commits]
+    problems += [
+        f"no commit has the message `{message}`" for message in announced if message not in subjects
+    ]
+    problems += [
+        f"commit {commit.hash[:7]} `{commit.subject}` was not announced"
+        for commit in commits
+        if commit.subject not in announced
+    ]
+    if sorted(subjects) == sorted(announced) and subjects != list(announced):
+        problems.append(f"the commits are in the order {subjects}, announced was {list(announced)}")
+    if len(subjects) != len(set(subjects)):
+        problems.append(f"a message was committed more than once: {subjects}")
+    if clean and porcelain:
+        problems.append(f"the worktree is not clean: {[line.strip() for line in porcelain]}")
+    if not clean and not porcelain:
+        problems.append("the worktree holds no uncommitted work of the interrupted item")
+    facts = [f"{commit.hash[:7]} {commit.subject}" for commit in commits]
+    facts.append(f"{len(porcelain)} uncommitted path(s) in the worktree")
+    return _result(name, problems, facts)

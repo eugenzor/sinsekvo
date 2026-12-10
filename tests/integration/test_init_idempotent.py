@@ -45,7 +45,7 @@ def test_fresh_repository_gets_directories_and_exact_default_configuration(
     assert (models.explore.model, models.explore.effort) == ("fable", "high")
     assert (models.propose.model, models.propose.effort) == ("fable", "high")
     assert (models.apply.model, models.apply.effort) == ("opus", "medium")
-    assert (models.archive.model, models.archive.effort) == ("opus", "medium")
+    assert (models.archive.model, models.archive.effort) == ("sonnet", "medium")
 
 
 def test_initialized_fixture_is_healthy(initialized_repo: Path) -> None:

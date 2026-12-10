@@ -13,6 +13,7 @@ from tests.fixtures.sessions import (
     TOKEN,
     apply_stream,
     assistant_line,
+    conforming_commits,
     conforming_state,
     final_line,
     init_line,
@@ -260,7 +261,7 @@ def test_timeline_document_of_an_interrupted_phase(sanitizer: Sanitizer) -> None
     assert "- Exit status -9 (killed by the harness)" in document
     assert "- Result" not in document
     assert (
-        f"- sinsekvo-openspec-archive: models {MODELS['opus']}; skills openspec-archive-change"
+        f"- sinsekvo-openspec-archive: models {MODELS['sonnet']}; skills openspec-archive-change"
         in document
     )
 
@@ -368,3 +369,32 @@ def test_summary_without_defects_says_none(sanitizer: Sanitizer) -> None:
     )
 
     assert document.rstrip().endswith("## Defects the session exposed\n\nNone.")
+    assert "## Commits\n\nNone.\n" in document
+
+
+def test_summary_lists_the_commits_with_their_whole_messages(sanitizer: Sanitizer) -> None:
+    commits = [commit.to_json() for commit in conforming_commits()]
+    commits[1]["message"] += "\n\nCo-Authored-By: someone <x@example.com>"
+
+    document = record.summary_document(
+        versions={},
+        date="2026-12-05",
+        model="fable",
+        runs=[],
+        summaries={},
+        checks=[],
+        defects="",
+        sanitizer=sanitizer,
+        commits=commits,
+    )
+
+    section = document[document.index("## Commits\n") : document.index("## Defects")]
+    assert [line for line in section.splitlines() if line.startswith("- ")] == [
+        "- `1111111` Loans (sv-lending-001-loans)",
+        "- `2222222` Overdue (sv-lending-002-overdue)\\n\\nCo-Authored-By: <user> <x@example.com>",
+        "- `3333333` Report (sv-lending-003-report)",
+        "- `4444444` Final report (lending)",
+        "- `5555555` Archive plan lending",
+    ]
+    assert "oldest first, each with its whole recorded message." in section
+    assert sanitizer.leaks(document) == []

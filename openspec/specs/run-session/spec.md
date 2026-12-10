@@ -71,7 +71,7 @@ On the first start of a plan, Sinsekvo SHALL list uncommitted changes outside th
 
 #### Scenario: Snapshot recorded
 - **WHEN** a run starts with the default configuration
-- **THEN** the run record maps explore and propose to fable/high, apply and archive to opus/medium and verify to fable/high, with the configuration digest that `doctor` reports
+- **THEN** the run record maps explore and propose to fable/high, apply to opus/medium, archive to sonnet/medium and verify to fable/high, with the configuration digest that `doctor` reports
 
 #### Scenario: Configuration edited mid-run
 - **WHEN** `sinsekvo/config.yaml` is changed after `run start` and a stage is then started

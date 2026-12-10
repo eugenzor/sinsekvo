@@ -167,7 +167,9 @@ def review_problems(specification: str, review_text: str) -> list[str]:
             problems.append(f"{label}: {NOT_IMPLEMENTED!r} is only for sections 2.2 and 18")
         if not row.implementation:
             problems.append(f"{label} says nothing about its implementation")
-        if (row.status == WITH_DEVIATION) != bool(row.deviations):
+        # A non-goal or a future extension that exists after all is a deviation of a row
+        # that stays `not implemented by design` for the rest of its section.
+        if row.number not in BY_DESIGN and (row.status == WITH_DEVIATION) != bool(row.deviations):
             problems.append(f"{label}: {WITH_DEVIATION!r} exactly when deviations are named")
     problems += _deviation_problems(review)
     return problems

@@ -76,7 +76,7 @@ def test_facts_of_a_healthy_repository(
             "verify": {"worker": "sinsekvo-verify", "model": "fable", "effort": "high"},
             "archive": {
                 "worker": "sinsekvo-openspec-archive",
-                "model": "opus",
+                "model": "sonnet",
                 "effort": "medium",
             },
         },

@@ -46,6 +46,28 @@ def test_partial_file_resolves_from_defaults(tmp_path: Path) -> None:
     assert loaded.legacy_findings == ()
 
 
+def test_file_written_before_automatic_commits_existed(tmp_path: Path) -> None:
+    """A configuration `init` wrote earlier: no `auto_commit`, archive named as `opus`."""
+    earlier = yaml.safe_load(default_config_bytes())
+    del earlier["execution"]["auto_commit"]
+    earlier["openspec"]["models"]["archive"]["model"] = "opus"
+
+    loaded = _load(tmp_path, yaml.safe_dump(earlier))
+
+    assert loaded.config.execution.auto_commit is True
+    assert loaded.defaulted == ("execution.auto_commit",)
+    archive = loaded.config.openspec.models.archive
+    assert (archive.model, archive.effort) == ("opus", "medium")
+
+
+def test_automatic_commits_can_be_turned_off(tmp_path: Path) -> None:
+    loaded = _load(tmp_path, "schema_version: 1\nexecution:\n  auto_commit: false\n")
+
+    assert loaded.config.execution.auto_commit is False
+    assert loaded.digest != default_config().digest
+    assert _error(tmp_path, "schema_version: 1\nexecution:\n  auto_commit: maybe\n")
+
+
 def test_loading_never_rewrites_the_file(tmp_path: Path) -> None:
     text = "# my settings\nschema_version: 1\n\nverification:\n    effort: max   # keep\n"
     path = _write(tmp_path, text)
@@ -316,6 +338,7 @@ def test_defaulted_lists_exactly_the_omitted_leaf_keys(tmp_path: Path) -> None:
 
     assert loaded.defaulted == (
         "execution.archive_plan_automatically",
+        "execution.auto_commit",
         "openspec.models.apply.effort",
     )
 

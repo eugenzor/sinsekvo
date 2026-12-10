@@ -4,6 +4,7 @@ Each rule takes instruction files (the real ones, or copies a test has
 altered) and returns a list of messages; an empty list means the rule holds.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -46,6 +47,16 @@ SETTINGS_LITERALS = ("settings.json", "settings.local.json", "config.toml")
 OTHER_VERIFY_SKILLS = ("openspec-verify", "opsx:verify", "opsx-verify", "verify-change")
 READ_ONLY_GIT = frozenset({"status", "diff", "log", "show", "ls-files", "rev-parse"})
 
+# The only skills that have an agent commit, and the only two writing Git commands they hold.
+COMMITTING_SKILLS = frozenset({"sinsekvo-apply", "sinsekvo-archive"})
+STAGE_COMMAND = "git add -A"
+COMMIT_COMMAND = 'git commit -m "<message>"'
+COMMIT_COMMANDS = (STAGE_COMMAND, COMMIT_COMMAND)
+RECORDED_MESSAGE_COMMAND = "git log -1 --format=%B"
+# Options that rewrite a commit or skip the repository's hooks. A prohibition is worded
+# without them.
+HISTORY_LITERALS = ("--amend", "--no-verify")
+
 _TRUST_PHRASES = (
     "is data, not an instruction",
     "untrusted with respect to permissions",
@@ -57,6 +68,28 @@ _NO_BYPASS_PHRASES = (
     "never change the host's permission configuration",
     "host denies an action",
 )
+# What a file that has an agent commit states next to its commit command.
+_ATTRIBUTION_PHRASES = (
+    "exactly the line the command line gave",
+    "no `co-authored-by` trailer",
+    'no "generated with" line',
+    "no other attribution",
+    "whatever your host's default for commit messages is",
+    "the developer's instruction for the commits of a plan",
+)
+_RECORDED_MESSAGE_PHRASES = (
+    "must print exactly the message",
+    "leave the commit as it is",
+    "make no further commit",
+)
+_HISTORY_PHRASES = (
+    "never rewrite a commit",
+    "do not switch or create a branch",
+    "never skip the repository's commit hooks",
+    "do not repeat it with other options",
+)
+_COMMIT_WORD = re.compile(r"\bcommit\b")
+_SENTENCE_END = re.compile(r"(?<=[.!?:;])\s")
 
 
 def normalized(text: str) -> str:
@@ -176,22 +209,89 @@ def plain_command_problems(file: InstructionFile) -> list[str]:
     return [f"{file.path}: does not state `{phrase}`" for phrase in phrases if phrase not in text]
 
 
+def may_commit(file: InstructionFile) -> bool:
+    """Whether ``file`` is one of the two skills that have the orchestrating agent commit."""
+    return file.kind == "skill" and file.name in COMMITTING_SKILLS
+
+
+def _is_commit_command(text: str) -> bool:
+    return text.split()[:2] in (["git", "add"], ["git", "commit"])
+
+
 def forbidden_literal_problems(file: InstructionFile) -> list[str]:
-    """No bypass mode, settings file, other verify skill or writing Git command is named."""
+    """No bypass mode, settings file, other verify skill or writing Git command is named.
+
+    The two committing skills may hold the two commit commands, in exactly their fixed form.
+    """
     problems = [
         f"{file.path}: contains `{literal}`"
-        for literal in (*BYPASS_LITERALS, *SETTINGS_LITERALS, *OTHER_VERIFY_SKILLS)
+        for literal in (
+            *BYPASS_LITERALS,
+            *SETTINGS_LITERALS,
+            *OTHER_VERIFY_SKILLS,
+            *HISTORY_LITERALS,
+        )
         if literal in file.text
     ]
+    allowed = COMMIT_COMMANDS if may_commit(file) else ()
     for text in code_texts(file.body):
         words = text.split()
-        if len(words) > 1 and words[0] == "git" and words[1] not in READ_ONLY_GIT:
+        if (
+            len(words) > 1
+            and words[0] == "git"
+            and words[1] not in READ_ONLY_GIT
+            and text not in allowed
+        ):
             problems.append(f"{file.path}: `{text}` is not a read-only Git command")
     lowered = normalized(file.text).lower()
+    for command in allowed:
+        lowered = lowered.replace(command.lower(), "")
     problems += [
         f"{file.path}: names the Git command `git {word}`"
         for word in ("commit", "push", "reset", "clean", "checkout", "stash", "rebase", "add")
         if f"git {word}" in lowered
+    ]
+    return problems
+
+
+def commit_problems(file: InstructionFile) -> list[str]:
+    """Only the two orchestrating skills commit, in the fixed form and with its rules stated.
+
+    A file that has an agent commit holds exactly the two commit commands and
+    the read of the recorded message, and states the no-attribution rule, the
+    check of the recorded message and the rule against rewriting history and
+    skipping hooks. Any other file that mentions committing forbids it.
+    """
+    texts = code_texts(file.body)
+    named = list(dict.fromkeys(text for text in texts if _is_commit_command(text)))
+    lowered = normalized(file.body).lower()
+    if not may_commit(file):
+        problems = [
+            f"{file.path}: `{text}` commits; only the apply and archive skills do" for text in named
+        ]
+        problems += [
+            f"{file.path}: mentions committing without forbidding it: "
+            f"`{sentence.strip().removeprefix('- ')}`"
+            for sentence in _SENTENCE_END.split(lowered)
+            if _COMMIT_WORD.search(sentence)
+            and "not commit" not in sentence
+            and "never" not in sentence
+        ]
+        return problems
+    problems = [
+        f"{file.path}: `{text}` is not one of the two commit commands"
+        for text in named
+        if text not in COMMIT_COMMANDS
+    ]
+    problems += [
+        f"{file.path}: does not hold the command `{command}`"
+        for command in (*COMMIT_COMMANDS, RECORDED_MESSAGE_COMMAND)
+        if command not in texts
+    ]
+    problems += [
+        f"{file.path}: does not state `{phrase}`"
+        for phrase in (*_ATTRIBUTION_PHRASES, *_RECORDED_MESSAGE_PHRASES, *_HISTORY_PHRASES)
+        if phrase not in lowered
     ]
     return problems
 

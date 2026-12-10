@@ -14,7 +14,8 @@ Statuses:
   under [Deviations](#deviations) with its reason.
 - `informative`: the section describes, motivates or illustrates; it states no requirement of its
   own beyond those of other sections.
-- `not implemented by design`: only sections 2.2 (non-goals) and 18 (future extensions).
+- `not implemented by design`: only sections 2.2 (non-goals) and 18 (future extensions). A row
+  of these two sections names a deviation when something the section excludes exists after all.
 
 An example in the specification (the status text of 13.2, the abbreviated state of 9.2, the
 configuration of 12) is illustrative; where Sinsekvo's output has more members or lines than the
@@ -34,7 +35,7 @@ example, the row says so, but it is not a deviation.
 | --- | --- | --- | --- | --- |
 | 2 | Scope | informative | Introduces 2.1 and 2.2. | — |
 | 2.1 | MVP | implemented | All eight capabilities: `init`, `update`, the six skills and five worker definitions, plan validation and approval, the stage engine, recovery, `list`, `status` and `archive`. The acceptance audit in `docs/acceptance.md` maps AC-01 to AC-48 to their tests. | — |
-| 2.2 | Non-goals for MVP | not implemented by design | None of the non-goals exists: no provider API, daemon, web UI, database, parallel execution, Git commits or rollback (`execution/worktree.py` runs read-only Git commands only). | — |
+| 2.2 | Non-goals for MVP | not implemented by design | Apart from automatic Git commits (DEV-31), none of the non-goals exists: no provider API, daemon, web UI, database, parallel execution, deployment or rollback. The command line itself still runs read-only Git commands only (`execution/worktree.py`); the commits are made by the agent, and `execution/commits.py` only names them. | DEV-31 |
 
 ## 3. User experience
 
@@ -53,7 +54,7 @@ example, the row says so, but it is not a deviation.
 | 4 | Architecture | implemented | The components of the table are the packages `cli.py`, `openspec/`, `plans/`, `persistence/`, `agents/`, `installer/`, `verification/` and the bundled skills. | — |
 | 4.1 | Agent-owned execution | implemented | `sinsekvo-apply` drives the loop and delegates every stage to its worker; the worker templates load the installed OpenSpec skills or `sinsekvo-verify`; the command line generates no code and calls no model. A missing workflow, model or worker blocks (`sinsekvo-apply`, "blocked case"). Specs: `apply-workflow`, `stage-workers`, `workflow-safety`. | — |
 | 4.2 | Proposed technology stack | implemented | Python 3.12 to 3.14, uv with `uv.lock`, Hatchling, Typer, Pydantic v2, PyYAML `safe_load`, markdown-it-py, pytest, Ruff, mypy in strict mode, GitHub Actions; `src/` layout with the entry point `sinsekvo.cli:app`. | — |
-| 4.3 | Native subagent routing (MVP) | implemented with deviation | `agents/router.py`, `agents/adapters/claude_code.py` (definitions with `model` and `effort`), `agents/capabilities.py`, `agents/overrides.py`, `execution/provenance.py`; preflight of `run start` compares the installed definitions with the configuration; a reported model that contradicts the request blocks. Specs: `stage-workers`, `claude-code-adapter`, `run-session`. | DEV-07, DEV-08, DEV-09 |
+| 4.3 | Native subagent routing (MVP) | implemented with deviation | `agents/router.py`, `agents/adapters/claude_code.py` (definitions with `model` and `effort`), `agents/capabilities.py`, `agents/overrides.py`, `execution/provenance.py`; preflight of `run start` compares the installed definitions with the configuration; a reported model that contradicts the request blocks. The Archive stage defaults to `sonnet`/`medium`. Specs: `stage-workers`, `claude-code-adapter`, `run-session`. | DEV-07, DEV-08, DEV-09, DEV-32 |
 
 ## 5. Repository layout
 
@@ -119,7 +120,7 @@ example, the row says so, but it is not a deviation.
 
 | Section | Title | Status | Implementation | Deviations |
 | --- | --- | --- | --- | --- |
-| 12 | Configuration | implemented with deviation | `config.py` (strict model, defaults only in `resources/templates/config.yaml`, which equals the example), `agents/router.py`, `installer/legacy.py` (legacy verify override), `execution/session.py` (baseline). Verification cannot be disabled; configured checks are stored as argument arrays and the gate compares the evidence's `argv` and exit code with them (`execution/transitions.py`); the verify worker runs them (DEV-30). Spec: `project-configuration`. | DEV-15, DEV-16, DEV-17, DEV-18, DEV-19, DEV-20, DEV-21, DEV-30 |
+| 12 | Configuration | implemented with deviation | `config.py` (strict model, defaults only in `resources/templates/config.yaml`, which equals the example apart from the recorded departures of `tests/unit/test_resources.py`: the archive model and the added key `execution.auto_commit`), `agents/router.py`, `installer/legacy.py` (legacy verify override), `execution/session.py` (baseline). Verification cannot be disabled; configured checks are stored as argument arrays and the gate compares the evidence's `argv` and exit code with them (`execution/transitions.py`); the verify worker runs them (DEV-30). Spec: `project-configuration`. | DEV-15, DEV-16, DEV-17, DEV-18, DEV-19, DEV-20, DEV-21, DEV-30, DEV-31, DEV-32 |
 
 ## 13. Verification and reporting
 
@@ -159,7 +160,7 @@ development machine for this item:
 
 | Section | Title | Status | Implementation | Deviations |
 | --- | --- | --- | --- | --- |
-| 16 | Test strategy and MVP acceptance | implemented | `tests/unit`, `tests/integration` (temporary Git repositories, fake OpenSpec), `tests/contract` (real OpenSpec), the real Claude Code session in `docs/smoke/`; every scenario is mapped in `docs/acceptance.md`. Codex is not advertised as supported (DEV-06). | — |
+| 16 | Test strategy and MVP acceptance | implemented with deviation | `tests/unit`, `tests/integration` (temporary Git repositories, fake OpenSpec), `tests/contract` (real OpenSpec), the real Claude Code session in `docs/smoke/`; every scenario is mapped in `docs/acceptance.md`. Codex is not advertised as supported (DEV-06). AC-23 is demonstrated with Archive on `sonnet`/`medium`. | DEV-32 |
 
 ## 17. Implementation roadmap
 
@@ -171,13 +172,13 @@ development machine for this item:
 
 | Section | Title | Status | Implementation | Deviations |
 | --- | --- | --- | --- | --- |
-| 18 | Future extensions | not implemented by design | None of the extensions exists. | — |
+| 18 | Future extensions | not implemented by design | Per-item commits exist (DEV-31), without Git worktrees; none of the other extensions exists. | DEV-31 |
 
 ## 19. Open decisions
 
 | Section | Title | Status | Implementation | Deviations |
 | --- | --- | --- | --- | --- |
-| 19 | Open decisions | informative | Decided rows are implemented as stated; the open ones (name, license, tested OpenSpec releases, host versions) are recorded in `docs/release.md` and `docs/compatibility.md`. | — |
+| 19 | Open decisions | implemented with deviation | Decided rows are implemented as stated, except the model of the Archive stage; the open ones (name, license, tested OpenSpec releases, host versions) are recorded in `docs/release.md` and `docs/compatibility.md`. | DEV-32 |
 
 ## 20. Upstream references
 
@@ -187,8 +188,8 @@ development machine for this item:
 
 ## Deviations
 
-"Decided in" names the archived change whose design made the decision
-(`openspec/changes/archive/`), or this change (item 007). A deviation marked as user-visible is
+"Decided in" names the change whose design made the decision (`openspec/changes/archive/` once
+it is archived), or this change (item 007). A deviation marked as user-visible is
 also named among the known limitations of the README.
 
 | ID | Section | Specification | Sinsekvo | Reason | Decided in | User-visible |
@@ -223,3 +224,5 @@ also named among the known limitations of the README.
 | DEV-28 | 14 | "detect local modifications and require confirmation or write a separate replacement" | A locally modified or foreign file is reported as a conflict and left untouched; nothing is written for it and no option overwrites it. The developer restores or removes the file and runs `update` again. | Neither overwriting after a confirmation nor a second copy beside the file is safe for a skill the host would then load twice or in its modified form. | sv-sinsekvo-mvp-005-installer-and-adapters | yes |
 | DEV-29 | 15 | The package tree of section 15 | The package has more subpackages and modules than the tree: `core/`, `diagnostics/`, `reconcile/`, `reporting/`, `errors.py`, `output.py`, `agents/overrides.py`, `agents/adapters/base.py`, `installer/bundle.py`, `installer/sync.py`, `installer/legacy.py`, `resources/__init__.py`, `resources/index.json` and `resources/templates/commands/`; the tests add `tests/contract/` and `tests/smoke/`. | Small cohesive modules; read-only reporting is kept apart from the execution engine. | sv-sinsekvo-mvp-001-foundation, sv-sinsekvo-mvp-004-recovery-and-reporting, sv-sinsekvo-mvp-005-installer-and-adapters | no |
 | DEV-30 | 12 | "Verification commands are trusted project configuration approved by the developer, executed with explicit argument arrays rather than interpolated shell strings. Commands must not receive secrets from plan prompts or event logs." | The command line never runs a configured check. The verify worker runs each one through the host's shell tool, written as one plain command with exactly the configured elements, quoting an element that contains spaces (`sinsekvo-verify`); the transition gate then requires evidence whose `argv` equals each configured array and whose exit code is 0. That no secret from a prompt or the event log reaches a check is an instruction of the skills; the event log holds no secret (`tests/integration/test_stored_records.py`). | Verification runs in the worker under the host's permissions, as section 4.1 assigns it; Sinsekvo makes no process start on the agent's behalf. A host that runs a shell tool interprets the command line it is given, so the arrays are exact only as far as the worker quotes them. Changing that needs new instructions (DEV-09). | this change | yes |
+| DEV-31 | 2.2 | "Parallel execution, automatic deployment, automatic Git commits or destructive rollback." (non-goals); section 18 lists "Git worktrees and per-item commits" as possible later work | A plan's progress is committed: one commit after every completed item, one after the accepted final verification and one for the archived plan. The commits are made by the agent under the developer's permissions, with the two fixed commands of `sinsekvo-apply` and `sinsekvo-archive`; the command line names the moment and a one-line message (`autoCommit` of `run start`, `commit` of `run transition` and `archive`) and still runs only read-only Git commands. They are on by default and switched off with `execution.auto_commit: false`, a key the example of section 12 does not have. A plan that started on an approved dirty baseline is never committed. A message carries no attribution of an AI or a tool. Nothing about a commit is recorded or reconciled: a commit the agent did not make is carried by the next one. | A finished plan was one undivided worktree diff, and a commit the developer then asked the agent for carried the host's attribution trailer, because no instruction said otherwise. Committing per item gives the history the plan's own division, and it leaves the verifier's `git diff HEAD` with the current item only. The agent commits, not the command line, so that the command line stays read-only towards Git and the completion order of `run transition` stays as it is crash-tested. | commit-items-sonnet-archive | yes |
+| DEV-32 | 4.3 | "Archive … `opus` … `medium`" (the routing table); also the example of section 12, AC-23 of section 16 ("Apply/Archive to Opus medium") and "Opus/medium for Apply and Archive" in section 19 | The Archive stage defaults to `sonnet` with effort `medium`. The bundled configuration differs from the example of section 12 in that value and in the added key `execution.auto_commit` (DEV-31); a repository whose `sinsekvo/config.yaml` was written earlier keeps the model it names, because `update` never rewrites that file. | The archive stage moves a change directory and merges its delta specifications; it does not need the model that implements the change. The archive gate and the orchestrator's inspection check the merge whatever model made it, and the model is one line of configuration. | commit-items-sonnet-archive | yes |

@@ -51,7 +51,10 @@ ENCLOSING_SESSION_VARIABLES: Final = frozenset(
 # An activated Python environment of the caller; the session uses the workspace's own.
 FOREIGN_ENVIRONMENT_VARIABLES: Final = frozenset({"VIRTUAL_ENV"})
 
-GIT_IDENTITY: Final = ("-c", "user.name=Sinsekvo smoke", "-c", "user.email=smoke@example.invalid")
+# The committer of the disposable repository, written into its own configuration: the agent
+# commits with a plain `git commit`, which takes the identity from there.
+GIT_USER_NAME: Final = "Sinsekvo smoke"
+GIT_USER_EMAIL: Final = "smoke@example.invalid"
 
 
 class HarnessError(Exception):
@@ -213,7 +216,7 @@ def create_repository(workspace: Workspace, env: Mapping[str, str]) -> None:
     """The disposable repository: the application, real OpenSpec, Sinsekvo and one commit."""
     repo = workspace.repo
     repo.mkdir(parents=True)
-    run(["git", "init", "--quiet", "--initial-branch", "main", "."], cwd=repo, env=env)
+    init_repository(repo, env)
     app.write_application(repo)
     run([*app.CHECK], cwd=repo, env=env)
     run(
@@ -228,10 +231,38 @@ def create_repository(workspace: Workspace, env: Mapping[str, str]) -> None:
     commit(repo, env, "Shelf with OpenSpec and Sinsekvo")
 
 
+def init_repository(repo: Path, env: Mapping[str, str]) -> None:
+    """An empty repository on ``main`` whose own configuration names the committer.
+
+    Nothing outside the repository is configured: a commit made in it by a
+    plain ``git commit`` succeeds whatever the user's own Git configuration
+    holds, and is never signed.
+    """
+    run(["git", "init", "--quiet", "--initial-branch", "main", "."], cwd=repo, env=env)
+    for key, value in (
+        ("user.name", GIT_USER_NAME),
+        ("user.email", GIT_USER_EMAIL),
+        ("commit.gpgsign", "false"),
+    ):
+        run(["git", "config", "--local", key, value], cwd=repo, env=env)
+
+
 def commit(repo: Path, env: Mapping[str, str], message: str) -> None:
     """Commit everything that is not ignored, as the developer of the repository would."""
     run(["git", "add", "-A"], cwd=repo, env=env)
-    run(["git", *GIT_IDENTITY, "commit", "--quiet", "-m", message], cwd=repo, env=env)
+    run(["git", "commit", "--quiet", "-m", message], cwd=repo, env=env)
+
+
+def head(repo: Path, env: Mapping[str, str]) -> str:
+    """The commit the repository's branch points at."""
+    return run(["git", "rev-parse", "HEAD"], cwd=repo, env=env).stdout.strip()
+
+
+def commit_log(repo: Path, env: Mapping[str, str], since: str) -> str:
+    """The commits after ``since``, oldest first: hash, line break, whole message, NUL."""
+    return run(
+        ["git", "log", "-z", "--reverse", "--format=%H%n%B", f"{since}..HEAD"], cwd=repo, env=env
+    ).stdout
 
 
 def installed_sinsekvo(workspace: Workspace, env: Mapping[str, str]) -> tuple[str, str]:

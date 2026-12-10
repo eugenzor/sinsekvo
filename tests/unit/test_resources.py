@@ -1,14 +1,25 @@
 """Bundled resources and the default configuration template."""
 
+import copy
 import re
 from pathlib import Path
+from typing import Any
 
+import pytest
 import yaml
 
 from sinsekvo.config import default_config, default_config_bytes
 from sinsekvo.resources import DEFAULT_CONFIG_TEMPLATE, read_resource_bytes
 
 SPECIFICATION = Path(__file__).parents[2] / "docs" / "sinsekvo-specification-v0.5.md"
+
+# The recorded departures of the template from the example of section 12: the path of a
+# value and what the template holds there. Each one is a deviation in docs/spec-review.md.
+DEPARTURES: dict[tuple[str, ...], object] = {
+    ("openspec", "models", "archive", "model"): "sonnet",  # DEV-32
+    ("execution", "auto_commit"): True,  # DEV-31
+}
+_ABSENT = object()
 
 
 def _specification_example() -> str:
@@ -23,8 +34,54 @@ def test_template_is_read_through_the_package() -> None:
     assert default_config_bytes().startswith(b"schema_version: 1\n")
 
 
+def _value_at(document: dict[str, Any], path: tuple[str, ...]) -> object:
+    value: Any = document
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            return _ABSENT
+        value = value[key]
+    return value
+
+
+def _put(document: dict[str, Any], path: tuple[str, ...], value: object) -> None:
+    for key in path[:-1]:
+        document = document[key]
+    document[path[-1]] = value
+
+
+def _example_with_departures() -> dict[str, Any]:
+    example: dict[str, Any] = yaml.safe_load(_specification_example())
+    for path, value in DEPARTURES.items():
+        assert _value_at(example, path) != value, f"{'.'.join(path)} is no departure"
+        _put(example, path, value)
+    return example
+
+
+def _template() -> dict[str, Any]:
+    template: dict[str, Any] = yaml.safe_load(default_config_bytes())
+    return template
+
+
 def test_template_matches_the_specification_example() -> None:
-    assert default_config_bytes().decode("utf-8") == _specification_example()
+    assert _template() == _example_with_departures()
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("openspec", "models", "archive", "effort"), "high"),
+        (("openspec", "models", "apply", "model"), "sonnet"),
+        (("execution", "max_attempts_per_stage"), 3),
+        (("execution", "unrecorded_key"), True),
+    ],
+)
+def test_an_unrecorded_difference_from_the_example_fails(
+    path: tuple[str, ...], value: object
+) -> None:
+    altered = copy.deepcopy(_template())
+    _put(altered, path, value)
+
+    assert altered != _example_with_departures()
 
 
 def test_template_parses_to_the_documented_defaults() -> None:
@@ -39,7 +96,7 @@ def test_template_parses_to_the_documented_defaults() -> None:
                 "explore": {"model": "fable", "effort": "high"},
                 "propose": {"model": "fable", "effort": "high"},
                 "apply": {"model": "opus", "effort": "medium"},
-                "archive": {"model": "opus", "effort": "medium"},
+                "archive": {"model": "sonnet", "effort": "medium"},
             },
         },
         "agent": {"provider": "claude-code", "delegation": "native-subagent"},
@@ -48,6 +105,7 @@ def test_template_parses_to_the_documented_defaults() -> None:
             "stop_on_failure": True,
             "allow_dirty_worktree": False,
             "archive_plan_automatically": False,
+            "auto_commit": True,
         },
         "verification": {
             "model": "fable",
@@ -72,5 +130,6 @@ def test_default_configuration_resolves() -> None:
     assert config.execution.stop_on_failure is True
     assert config.execution.allow_dirty_worktree is False
     assert config.execution.archive_plan_automatically is False
+    assert config.execution.auto_commit is True
     assert config.verification.item_checks == []
     assert config.verification.final_checks == []

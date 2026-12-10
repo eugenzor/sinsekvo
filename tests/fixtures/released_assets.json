@@ -40,10 +40,12 @@
   },
   "skill": {
     "sinsekvo-apply": {
-      "1": "sha256:e0cdf2c6a0d3200b139137a28541e2a18849e75f80e0f2ac675f271d469081a4"
+      "1": "sha256:e0cdf2c6a0d3200b139137a28541e2a18849e75f80e0f2ac675f271d469081a4",
+      "2": "sha256:73afddfae25ef4990a43bfb6ad72db83d2ea5668f7545c65d45e5207631e2d91"
     },
     "sinsekvo-archive": {
-      "1": "sha256:9bb2bbdd66cf887e13c7729c2f35005728cf8c9637819b7bbebd631131db0b95"
+      "1": "sha256:9bb2bbdd66cf887e13c7729c2f35005728cf8c9637819b7bbebd631131db0b95",
+      "2": "sha256:429c9ccdd18e602c33c97e8a0f9647641a24522d5a5061b46451fab66d13b440"
     },
     "sinsekvo-explore": {
       "1": "sha256:c025847ce654596b884e06cc527b18a46e726114923c29fac657829ee03f7022"

@@ -22,7 +22,7 @@ Each Claude Code definition SHALL be a Markdown file whose YAML frontmatter hold
 
 #### Scenario: Default routing
 - **WHEN** the definitions are rendered from the default configuration
-- **THEN** explore and propose have `model: fable` and `effort: high`, apply and archive have `model: opus` and `effort: medium`, and `sinsekvo-verify` has `model: fable` and `effort: high`
+- **THEN** explore and propose have `model: fable` and `effort: high`, apply has `model: opus` and `effort: medium`, archive has `model: sonnet` and `effort: medium`, and `sinsekvo-verify` has `model: fable` and `effort: high`
 
 #### Scenario: Verification is independent of Apply
 - **WHEN** Apply is configured with `sonnet` and `low` and verification with `opus` and `max`

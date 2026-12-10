@@ -4,7 +4,7 @@ import json
 
 from sinsekvo.resources import read_resource_bytes
 from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
-from tests.fixtures.release import WORKERS
+from tests.fixtures.release import SKILL_VERSIONS, WORKERS
 from tests.fixtures.released import (
     RECORD,
     as_document,
@@ -24,7 +24,7 @@ def test_record_covers_the_release() -> None:
 
     assert sorted(current) == sorted(
         [
-            *(("skill", skill, "1") for skill in SKILLS),
+            *(("skill", skill, SKILL_VERSIONS[skill]) for skill in SKILLS),
             *(("command", workflow, "1") for workflow in WORKFLOWS),
             *(("agent", worker, "2") for worker in WORKERS),
         ]
@@ -39,15 +39,98 @@ def test_record_keeps_the_first_version_of_the_worker_templates() -> None:
         assert recorded["agent", worker, "1"] != recorded["agent", worker, "2"]
 
 
+# What was released as version 1 of every skill, and as the current version of every wrapper
+# and worker template, before the apply and archive skills began to commit.
+FIRST_RELEASE = {
+    (
+        "skill",
+        "sinsekvo-apply",
+        "1",
+    ): "e0cdf2c6a0d3200b139137a28541e2a18849e75f80e0f2ac675f271d469081a4",
+    (
+        "skill",
+        "sinsekvo-archive",
+        "1",
+    ): "9bb2bbdd66cf887e13c7729c2f35005728cf8c9637819b7bbebd631131db0b95",
+    (
+        "skill",
+        "sinsekvo-explore",
+        "1",
+    ): "c025847ce654596b884e06cc527b18a46e726114923c29fac657829ee03f7022",
+    (
+        "skill",
+        "sinsekvo-propose",
+        "1",
+    ): "a80145c82642d78d8060a27b9360d071c31659faa049371af87472a7c9b59db5",
+    (
+        "skill",
+        "sinsekvo-status",
+        "1",
+    ): "82af1d5bc607c5f165d9dea48d38ede07d8d809bcddbaf70d4343987a42bd8e5",
+    (
+        "skill",
+        "sinsekvo-verify",
+        "1",
+    ): "4ff45bb588089925940cf59d4f3205da009452649114f6c5d3e4b33a07c87896",
+    (
+        "agent",
+        "sinsekvo-openspec-apply",
+        "2",
+    ): "c2759d671ece07e4a0e920bac431d874ab66e34d668dcb2b1166d8e3f069047c",
+    (
+        "agent",
+        "sinsekvo-openspec-archive",
+        "2",
+    ): "7b9d76cfa8380070de83ee0fe7dff0868a347b25c608ffe947f7e31ba4c75b7e",
+    (
+        "agent",
+        "sinsekvo-openspec-explore",
+        "2",
+    ): "4bbf84695c0c8e3519632caf06fd37c1b41ea15c81f3f556ec499775f204ce79",
+    (
+        "agent",
+        "sinsekvo-openspec-propose",
+        "2",
+    ): "df28af31d19d43894e0ee57e6e0f34d7434870b586ba98d62d97c1d3e43bb49a",
+    (
+        "agent",
+        "sinsekvo-verify",
+        "2",
+    ): "8bcc7189f9e7749b3d78800455b455f4ac0c708e9a55d6b9a3bc8d473ed849d5",
+}
+
+
+def test_recorded_digests_of_the_first_release_are_unchanged() -> None:
+    recorded = recorded_assets()
+
+    for key, digest in FIRST_RELEASE.items():
+        assert recorded[key] == f"sha256:{digest}", key
+
+
+def test_only_the_two_committing_skills_have_a_second_version() -> None:
+    """The other four skills and the five worker templates keep their bytes and versions."""
+    current = current_assets()
+    recorded = recorded_assets()
+
+    second = sorted(name for kind, name, version in recorded if kind == "skill" and version == "2")
+    assert second == ["sinsekvo-apply", "sinsekvo-archive"]
+    for kind, name, version in FIRST_RELEASE:
+        if name in second:
+            assert recorded[kind, name, "2"] != recorded[kind, name, "1"]
+            assert current[kind, name, "2"] == recorded[kind, name, "2"]
+        else:
+            assert current[kind, name, version] == f"sha256:{FIRST_RELEASE[kind, name, version]}"
+
+
 def test_changed_byte_without_a_new_version_is_detected() -> None:
     current = current_assets()
-    key = ("skill", "sinsekvo-apply", "1")
+    key = ("skill", "sinsekvo-apply", SKILL_VERSIONS["sinsekvo-apply"])
     changed = read_resource_bytes("skills/sinsekvo-apply/SKILL.md") + b" "
     altered = {**current, key: asset_digest({"SKILL.md": changed})}
 
     (problem,) = release_problems(altered, recorded_assets())
 
-    assert "the content of skill `sinsekvo-apply` differs from what was released as version 1" in (
+    assert "the content of skill `sinsekvo-apply` differs from what was released as version 2" in (
         problem
     )
     assert "raise its version in index.json" in problem

@@ -20,6 +20,7 @@ from sinsekvo.core.clock import format_timestamp
 from sinsekvo.core.hashing import sha256_digest
 from sinsekvo.core.paths import resolve_within
 from sinsekvo.errors import BlockedError, InvalidInputError
+from sinsekvo.execution.commits import announcement, archive_message, plan_is_committed
 from sinsekvo.execution.plan_access import Workspace
 from sinsekvo.persistence.events import new_transition
 from sinsekvo.persistence.intents import read_intent, write_intent
@@ -54,6 +55,9 @@ class ArchiveResult:
     archive_path: str
     archived_at: str | None
     changed: bool
+    # The message of the commit the agent now makes: this call moved the plan
+    # directory, and the plan is committed.
+    commit_message: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -62,11 +66,13 @@ class ArchiveResult:
             "archivePath": self.archive_path,
             "archivedAt": self.archived_at,
             "changed": self.changed,
+            "commit": announcement(self.commit_message),
         }
 
     def to_text(self) -> str:
         if self.changed:
-            return f"Archived plan {self.plan_id} to {self.archive_path}"
+            commit = "" if self.commit_message is None else f"; commit: {self.commit_message}"
+            return f"Archived plan {self.plan_id} to {self.archive_path}{commit}"
         return f"Plan {self.plan_id} is already archived at {self.archive_path}"
 
 
@@ -260,7 +266,14 @@ def _move(observation: Observation, state: PlanState | None, at: datetime) -> Ar
             code=ARCHIVE_CONTENT_CHANGED,
             remediation="inspect the archived directory",
         )
-    return ArchiveResult(observation.plan_id, destination, archived_at, True)
+    committed = plan_is_committed(observation.workspace.loaded.config, state)
+    return ArchiveResult(
+        observation.plan_id,
+        destination,
+        archived_at,
+        True,
+        archive_message(observation.plan_id) if committed else None,
+    )
 
 
 def archive_repair(workspace: Workspace, plan_id: str, at: datetime, lock: LockRecord) -> None:

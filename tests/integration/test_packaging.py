@@ -17,6 +17,7 @@ from sinsekvo.config import default_config_bytes
 from sinsekvo.resources import read_resource_bytes
 from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
 from tests.fixtures.distributions import REPOSITORY, sdist_path, wheel_path
+from tests.fixtures.release import SKILL_VERSIONS
 from tests.fixtures.schemas import rendered
 
 TEMPLATE = "sinsekvo/resources/templates/config.yaml"
@@ -122,7 +123,7 @@ def test_bundle_of_the_unpacked_wheel_lists_the_skills_and_wrappers(
     loaded = json.loads(completed.stdout)
     assert not tmp_path.is_relative_to(REPOSITORY)
     assert Path(loaded["file"]).is_relative_to(unpacked)
-    assert loaded["skills"] == [[skill, "1", ["SKILL.md"]] for skill in SKILLS]
+    assert loaded["skills"] == [[skill, SKILL_VERSIONS[skill], ["SKILL.md"]] for skill in SKILLS]
     assert loaded["commands"] == list(WORKFLOWS)
     assert [version for _, version in loaded["agents"]] == ["2"] * 5
 

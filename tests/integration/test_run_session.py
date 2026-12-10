@@ -36,7 +36,7 @@ DEFAULT_ROUTING = {
     "propose": {"worker": "sinsekvo-openspec-propose", "model": "fable", "effort": "high"},
     "apply": {"worker": "sinsekvo-openspec-apply", "model": "opus", "effort": "medium"},
     "verify": {"worker": "sinsekvo-verify", "model": "fable", "effort": "high"},
-    "archive": {"worker": "sinsekvo-openspec-archive", "model": "opus", "effort": "medium"},
+    "archive": {"worker": "sinsekvo-openspec-archive", "model": "sonnet", "effort": "medium"},
 }
 
 
@@ -66,6 +66,7 @@ def test_first_start(initialized_repo: Path) -> None:
         "routing",
         "skillVersions",
         "baseline",
+        "autoCommit",
         "resumed",
         "resumedTargets",
         "repairs",
@@ -80,8 +81,8 @@ def test_first_start(initialized_repo: Path) -> None:
         None,
     )
     assert document["skillVersions"] == {
-        "sinsekvo-apply": "1",
-        "sinsekvo-archive": "1",
+        "sinsekvo-apply": "2",
+        "sinsekvo-archive": "2",
         "sinsekvo-explore": "1",
         "sinsekvo-propose": "1",
         "sinsekvo-status": "1",
@@ -95,6 +96,7 @@ def test_first_start(initialized_repo: Path) -> None:
     )
     assert document["routing"] == DEFAULT_ROUTING
     assert document["baseline"]["clean"] is True
+    assert document["autoCommit"] is True
     lock = json.loads(lock_path(initialized_repo).read_text())
     assert (lock["kind"], lock["runId"], lock["planId"]) == ("run", document["runId"], "demo")
     assert document["runToken"] not in lock_path(initialized_repo).read_text()
@@ -113,6 +115,7 @@ def test_text_output(initialized_repo: Path) -> None:
     lines = result.stdout.splitlines()
     assert lines[0].startswith("Started run ")
     assert lines[1].startswith("Run token: ")
+    assert lines[-1] == "Automatic commits: on"
 
 
 def test_snapshot_digest_equals_the_doctor_digest(initialized_repo: Path) -> None:

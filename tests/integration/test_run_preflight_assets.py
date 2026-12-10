@@ -170,13 +170,13 @@ def test_deleted_verify_skill_blocks_doctor_and_start(approved_repo: Path) -> No
 
 def test_restricted_model_list_blocks_a_start(approved_repo: Path, home_dir: Path) -> None:
     """AC-24: the host's settings exclude a routed model; nothing falls back silently."""
-    write_settings(home_dir / ".claude" / "settings.json", {"availableModels": ["sonnet"]})
+    write_settings(home_dir / ".claude" / "settings.json", {"availableModels": ["haiku"]})
 
     stderr = _refused(approved_repo)
 
     assert "[host.overrides]" in stderr
-    assert "availableModels=sonnet" in stderr
-    assert "the configured models fable, opus are not permitted" in stderr
+    assert "availableModels=haiku" in stderr
+    assert "the configured models fable, opus, sonnet are not permitted" in stderr
     assert "(stages: explore, propose, apply, verify, archive)" in stderr
     assert state_of(approved_repo)["runs"] == []
 

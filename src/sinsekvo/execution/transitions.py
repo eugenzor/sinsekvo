@@ -20,6 +20,12 @@ from sinsekvo.execution.bookkeeping import (
     complete_item,
     return_to_verify,
 )
+from sinsekvo.execution.commits import (
+    announcement,
+    final_message,
+    item_message,
+    plan_is_committed,
+)
 from sinsekvo.execution.completion import (
     ArchiveOutcome,
     archive_exit,
@@ -120,6 +126,9 @@ class TransitionResult:
     current_stage: str
     plan_status: str
     state_revision: int
+    # The message of the commit the agent now makes: the transition completed an
+    # item or the plan, and the plan is committed.
+    commit_message: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -133,13 +142,15 @@ class TransitionResult:
             "currentStage": self.current_stage,
             "planStatus": self.plan_status,
             "stateRevision": self.state_revision,
+            "commit": announcement(self.commit_message),
         }
 
     def to_text(self) -> str:
         target = "final stage" if self.item_id is None else f"item {self.item_id}"
+        commit = "" if self.commit_message is None else f"; commit: {self.commit_message}"
         return (
             f"{target}: {self.stage} {self.outcome}; now {self.status} at {self.current_stage} "
-            f"(state revision {self.state_revision})"
+            f"(state revision {self.state_revision}){commit}"
         )
 
 
@@ -211,7 +222,14 @@ class _Step:
             approval_digest=self.approval_digest,
         )
 
-    def result(self, updated: PlanState, attempt: int | None) -> TransitionResult:
+    def commit_message(self, message: str) -> str | None:
+        """``message`` when the progress of this plan is committed."""
+        committed = plan_is_committed(self.workspace.loaded.config, self.state)
+        return message if committed else None
+
+    def result(
+        self, updated: PlanState, attempt: int | None, commit_message: str | None = None
+    ) -> TransitionResult:
         target = self.target_of(updated)
         return TransitionResult(
             plan_id=self.request.plan_id,
@@ -223,6 +241,7 @@ class _Step:
             current_stage=target.stage,
             plan_status=updated.status,
             state_revision=updated.state_revision,
+            commit_message=commit_message,
         )
 
 
@@ -737,7 +756,8 @@ def _complete_item(
         observed_model=step.request.observed_model,
         observed_effort=step.request.observed_effort,
     )
-    return step.result(updated, attempt.number)
+    message = step.commit_message(item_message(item.title, item.change_id))
+    return step.result(updated, attempt.number, message)
 
 
 def _accept_plan(
@@ -762,4 +782,5 @@ def _accept_plan(
         archived = load_state(step.paths)
         if archived is not None:
             updated = archived
-    return step.result(updated, attempt.number)
+    message = step.commit_message(final_message(step.request.plan_id))
+    return step.result(updated, attempt.number, message)

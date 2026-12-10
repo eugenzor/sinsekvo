@@ -1,5 +1,6 @@
 """The workspace of the session harness: where it may run and what its sessions inherit."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import yaml
 
 from sinsekvo.config import default_config_bytes
 from tests.smoke import __main__ as harness
-from tests.smoke import app, workspace
+from tests.smoke import app, checks, workspace
 from tests.smoke.workspace import REPOSITORY, HarnessError
 
 
@@ -194,15 +195,98 @@ def test_setup_commands_use_project_scope_openspec_and_no_settings(
 
     assert [command[:2] for command in commands] == [
         ["git", "init"],
+        ["git", "config"],
+        ["git", "config"],
+        ["git", "config"],
         ["python", "-m"],
         ["openspec", "init"],
         ["sinsekvo", "init"],
         ["sinsekvo", "update"],
         ["sinsekvo", "doctor"],
         ["git", "add"],
-        ["git", "-c"],
+        ["git", "commit"],
     ]
-    openspec = commands[2]
+    assert [command[2:] for command in commands[1:4]] == [
+        ["--local", "user.name", "Sinsekvo smoke"],
+        ["--local", "user.email", "smoke@example.invalid"],
+        ["--local", "commit.gpgsign", "false"],
+    ]
+    # The setup commit takes its identity from the repository, like the agent's commits.
+    assert commands[-1] == ["git", "commit", "--quiet", "-m", "Shelf with OpenSpec and Sinsekvo"]
+    openspec = commands[5]
     assert openspec[2:] == ["--tools", "claude", "--scope", "project", "--no-animation", "."]
     assert not [part for command in commands for part in command if "settings" in part]
     assert (tmp_path / "repo" / "shelf" / "library.py").is_file()
+
+
+def _without_identity(tmp_path: Path) -> dict[str, str]:
+    """An environment in which Git finds no identity outside a repository's own configuration."""
+    home = tmp_path / "home"
+    home.mkdir()
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+
+
+def _plain_commit(
+    repo: Path, env: dict[str, str], message: str
+) -> "subprocess.CompletedProcess[str]":
+    (repo / "file.txt").write_text(message, encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    return subprocess.run(
+        ["git", "commit", "-m", message],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def test_plain_commit_succeeds_in_the_repository_without_a_global_identity(
+    tmp_path: Path,
+) -> None:
+    """The agent commits with a plain `git commit`; the setup gives the repository its identity."""
+    env = _without_identity(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    workspace.init_repository(repo, env)
+    first = workspace.head  # the helpers below read what the plain commits recorded
+    committed = _plain_commit(repo, env, "Loans (sv-lending-001-loans)")
+
+    assert committed.returncode == 0, committed.stderr
+    base = first(repo, env)
+    author = subprocess.run(
+        ["git", "log", "-1", "--format=%an <%ae>|%cn <%ce>"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout.strip()
+    assert author == (
+        "Sinsekvo smoke <smoke@example.invalid>|Sinsekvo smoke <smoke@example.invalid>"
+    )
+    assert _plain_commit(repo, env, "Overdue (sv-lending-002-overdue)").returncode == 0
+    log = workspace.commit_log(repo, env, base)
+    (later,) = checks.parse_commits(log)
+    assert later.message == "Overdue (sv-lending-002-overdue)"
+    assert later.hash == workspace.head(repo, env)
+
+
+def test_plain_commit_fails_without_the_identity_of_the_setup(tmp_path: Path) -> None:
+    """What the setup prevents: without it the agent's first commit would be refused."""
+    env = _without_identity(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "--quiet", "."], cwd=repo, env=env, check=True)
+
+    refused = _plain_commit(repo, env, "Loans (sv-lending-001-loans)")
+
+    assert refused.returncode != 0
+    assert "user.email" in refused.stderr or "identity" in refused.stderr.lower()

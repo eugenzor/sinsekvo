@@ -50,7 +50,10 @@ report, not something to replace with a simulated agent.
    application (`shelf`, an in-memory library of books, with six pytest tests), runs
    `openspec init --tools claude --scope project`, `sinsekvo init`, sets
    `verification.item_checks` and `final_checks` to `python -m pytest -q`, runs `sinsekvo update`
-   and `sinsekvo doctor`, and makes the first commit.
+   and `sinsekvo doctor`, and makes the first commit. The committer's name and address are
+   written into the repository's own Git configuration, because the sessions commit with a plain
+   `git commit`; nothing outside the repository is configured. The harness remembers this setup
+   commit: every later commit is one a session made.
 2. **`explore`.** `/sinsekvo:explore lending <the initiative>`: members borrow and return books,
    loans have due dates with overdue detection, a plain-text report lists the loans; to be
    planned as exactly three items.
@@ -60,15 +63,23 @@ report, not something to replace with a simulated agent.
    attempt of its `apply` stage, it waits until the worktree shows that the stage's worker has
    begun to change files, lets it go on for a few seconds, and sends `SIGKILL` to the session's
    process group: the host and every process it started die without a chance to release the lock,
-   and the change is left partly implemented.
+   and the change is left partly implemented. By then the session has committed item 001; the
+   partial work of item 002 is uncommitted.
 5. **`status-interrupted`.** `sinsekvo status lending`, then `/sinsekvo:status lending`.
-6. **`apply`.** `/sinsekvo:apply lending` again, in a new session, to completion.
+6. **`apply`.** `/sinsekvo:apply lending` again, in a new session, to completion. It commits
+   items 002 and 003 as they complete and the final result after the accepted final verification.
 7. **`status-completed`.** As step 5, on the completed plan.
-8. **`archive`.** `/sinsekvo:archive lending`.
+8. **`archive`.** `/sinsekvo:archive lending`, which also commits the move of the plan directory.
 9. **`final`.** The checks that span the whole session.
 
 While the two apply sessions run, the harness records every change of the directories under
 `openspec/changes/` with its time, which is what the ownership checks read.
+
+After `apply-interrupted`, `apply` and `archive`, the harness reads the history since the setup
+commit (`git log`) and the worktree (`git status`), and compares the commits with the messages
+the command line announces: `<title> (<change-id>)` for each completed item, built from the
+plan's items by the functions the command line answers with, then `Final report (lending)` and
+`Archive plan lending`. A commit passes only with exactly that one line as its whole message.
 
 ## Permissions
 
@@ -92,16 +103,20 @@ claude -p "<prompt>" --output-format stream-json --verbose --model <model>
   compares the settings files of this repository and of the home directory before and after.
 - A rule with a prefix (`Bash(sinsekvo run start:*)`) never matches a command that contains a
   shell variable. The owner lookup of the apply skill is therefore allowed as the whole command.
+- Only the two apply phases and the archive phase may write to Git, and only with the two
+  commands of their skills: `Bash(git add:*)` and `Bash(git commit:*)`. No phase may push, reset,
+  check out or rewrite anything. The archive phase is also allowed the two Git commands its
+  skill reads with, `git status` and `git log`.
 
 | Phase | Allow-list |
 | --- | --- |
 | `explore` | `Edit(sinsekvo/plans/lending/**)`, `Bash(sinsekvo list:*)`, `Bash(sinsekvo plan record:*)`, `Bash(openspec list:*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git show:*)`, `Bash(git ls-files:*)` |
 | `propose` | `Edit(sinsekvo/plans/lending/**)`, `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)`, `Bash(sinsekvo plan validate:*)`, `Bash(sinsekvo plan record:*)`, `Bash(openspec list:*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git show:*)`, `Bash(git ls-files:*)` |
-| `apply-interrupted` | `Bash(sinsekvo doctor:*)`, `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)`, `Bash(sinsekvo plan validate:*)`, `Bash(sinsekvo plan approve:*)`, `Bash(sinsekvo run start:*)`, `Bash(sinsekvo run next:*)`, `Bash(sinsekvo run context:*)`, `Bash(sinsekvo run transition:*)`, `Bash(sinsekvo run heartbeat:*)`, `Bash(sinsekvo run pause:*)`, `Bash(sinsekvo run release:*)`, `Bash(ps -o pid=,comm= -p "$PPID")`, `Edit(sinsekvo/.runtime/lending/evidence/**)`, `Edit(sinsekvo/plans/lending/report.md)`, `Skill(openspec-explore)`, `Skill(openspec-propose)`, `Skill(openspec-apply-change)`, `Skill(openspec-archive-change)`, `Skill(openspec-sync-specs)`, `Bash(openspec:*)`, `Bash(python -m pytest:*)`, `Bash(pytest:*)`, `Bash(mkdir:*)`, `Edit(shelf/**)`, `Edit(tests/**)`, `Edit(README.md)`, `Edit(openspec/changes/**)`, `Edit(openspec/specs/**)`, `Bash(mv *openspec/changes/*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git show:*)`, `Bash(git ls-files:*)` |
+| `apply-interrupted` | `Bash(sinsekvo doctor:*)`, `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)`, `Bash(sinsekvo plan validate:*)`, `Bash(sinsekvo plan approve:*)`, `Bash(sinsekvo run start:*)`, `Bash(sinsekvo run next:*)`, `Bash(sinsekvo run context:*)`, `Bash(sinsekvo run transition:*)`, `Bash(sinsekvo run heartbeat:*)`, `Bash(sinsekvo run pause:*)`, `Bash(sinsekvo run release:*)`, `Bash(ps -o pid=,comm= -p "$PPID")`, `Edit(sinsekvo/.runtime/lending/evidence/**)`, `Edit(sinsekvo/plans/lending/report.md)`, `Skill(openspec-explore)`, `Skill(openspec-propose)`, `Skill(openspec-apply-change)`, `Skill(openspec-archive-change)`, `Skill(openspec-sync-specs)`, `Bash(openspec:*)`, `Bash(python -m pytest:*)`, `Bash(pytest:*)`, `Bash(mkdir:*)`, `Edit(shelf/**)`, `Edit(tests/**)`, `Edit(README.md)`, `Edit(openspec/changes/**)`, `Edit(openspec/specs/**)`, `Bash(mv *openspec/changes/*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git show:*)`, `Bash(git ls-files:*)`, `Bash(git add:*)`, `Bash(git commit:*)` |
 | `status-interrupted` | `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)` |
-| `apply` | `Bash(sinsekvo doctor:*)`, `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)`, `Bash(sinsekvo plan validate:*)`, `Bash(sinsekvo plan approve:*)`, `Bash(sinsekvo run start:*)`, `Bash(sinsekvo run next:*)`, `Bash(sinsekvo run context:*)`, `Bash(sinsekvo run transition:*)`, `Bash(sinsekvo run heartbeat:*)`, `Bash(sinsekvo run pause:*)`, `Bash(sinsekvo run release:*)`, `Bash(ps -o pid=,comm= -p "$PPID")`, `Edit(sinsekvo/.runtime/lending/evidence/**)`, `Edit(sinsekvo/plans/lending/report.md)`, `Skill(openspec-explore)`, `Skill(openspec-propose)`, `Skill(openspec-apply-change)`, `Skill(openspec-archive-change)`, `Skill(openspec-sync-specs)`, `Bash(openspec:*)`, `Bash(python -m pytest:*)`, `Bash(pytest:*)`, `Bash(mkdir:*)`, `Edit(shelf/**)`, `Edit(tests/**)`, `Edit(README.md)`, `Edit(openspec/changes/**)`, `Edit(openspec/specs/**)`, `Bash(mv *openspec/changes/*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git show:*)`, `Bash(git ls-files:*)` |
+| `apply` | `Bash(sinsekvo doctor:*)`, `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)`, `Bash(sinsekvo plan validate:*)`, `Bash(sinsekvo plan approve:*)`, `Bash(sinsekvo run start:*)`, `Bash(sinsekvo run next:*)`, `Bash(sinsekvo run context:*)`, `Bash(sinsekvo run transition:*)`, `Bash(sinsekvo run heartbeat:*)`, `Bash(sinsekvo run pause:*)`, `Bash(sinsekvo run release:*)`, `Bash(ps -o pid=,comm= -p "$PPID")`, `Edit(sinsekvo/.runtime/lending/evidence/**)`, `Edit(sinsekvo/plans/lending/report.md)`, `Skill(openspec-explore)`, `Skill(openspec-propose)`, `Skill(openspec-apply-change)`, `Skill(openspec-archive-change)`, `Skill(openspec-sync-specs)`, `Bash(openspec:*)`, `Bash(python -m pytest:*)`, `Bash(pytest:*)`, `Bash(mkdir:*)`, `Edit(shelf/**)`, `Edit(tests/**)`, `Edit(README.md)`, `Edit(openspec/changes/**)`, `Edit(openspec/specs/**)`, `Bash(mv *openspec/changes/*)`, `Bash(git status:*)`, `Bash(git diff:*)`, `Bash(git log:*)`, `Bash(git show:*)`, `Bash(git ls-files:*)`, `Bash(git add:*)`, `Bash(git commit:*)` |
 | `status-completed` | `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)` |
-| `archive` | `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)`, `Bash(sinsekvo archive:*)` |
+| `archive` | `Bash(sinsekvo list:*)`, `Bash(sinsekvo status:*)`, `Bash(sinsekvo archive:*)`, `Bash(git status:*)`, `Bash(git log:*)`, `Bash(git add:*)`, `Bash(git commit:*)` |
 
 ## What is checked
 
@@ -110,11 +125,11 @@ claude -p "<prompt>" --output-format stream-json --verbose --model <model>
 | `setup` | The `sinsekvo` on the search path is the wheel's; no verify skill other than `sinsekvo-verify` is installed. |
 | `explore` | The session lists the six skills, the five `/sinsekvo:` commands and the five workers; the wrapper loaded `sinsekvo-explore`; the plan directory holds `exploration.md` and no plan; nothing else changed; OpenSpec has no change; `sinsekvo list` shows an exploration draft. |
 | `propose` | `sinsekvo plan validate` reports a valid plan with three unchecked items, each with one `text` prompt and dependencies on earlier items only; no file outside the plan directory changed; OpenSpec has no change; the plan has no approval and no runtime state (AC-02). |
-| `apply-interrupted` | The session was killed by the trigger, not ended by itself; the state shows item 001 completed and item 002 in `apply`; the worker of item 002 had begun to change files; the lock is still there. |
+| `apply-interrupted` | The session was killed by the trigger, not ended by itself; the state shows item 001 completed and item 002 in `apply`; the worker of item 002 had begun to change files; the lock is still there. The history holds exactly one new commit, with the message announced for item 001 and no second line, and the worktree holds the uncommitted work of item 002. |
 | `status-interrupted` | `sinsekvo status` reports `interrupted` with only item 001 completed; the session explained it; no file of the repository changed. |
-| `apply` | The session asked nothing, passed no confirmation flag and did not approve again; the killed run is recorded as interrupted; item 001 got no new attempt; every item and the final verification completed. Items completed in document order, each change was archived before the next one appeared, and at no observed time were two changes active (AC-03). The second item's change has a delta for a capability of the first item, or names its base specification or a file it created (AC-04). Every attempt records the worker of its stage, `fable`/`high` for explore, propose and verify and `opus`/`medium` for apply and archive, and an observed model that matches or `unknown`; the host's stream shows each worker on the matching model (AC-23). Every worker loaded the skill of its stage, every verification ran in `sinsekvo-verify` through the `sinsekvo-verify` skill, no other verify skill was loaded, and passed verification evidence precedes every archive (AC-36). Every delegation message carries the context of `run context` and never the run token. The orchestrating session wrote only evidence and `report.md`. No file contains the run token; the lock is released. |
+| `apply` | The session asked nothing, passed no confirmation flag and did not approve again; the killed run is recorded as interrupted; item 001 got no new attempt; every item and the final verification completed. Items completed in document order, each change was archived before the next one appeared, and at no observed time were two changes active (AC-03). The second item's change has a delta for a capability of the first item, or names its base specification or a file it created (AC-04). Every attempt records the worker of its stage, `fable`/`high` for explore, propose and verify, `opus`/`medium` for apply and `sonnet`/`medium` for archive, and an observed model that matches or `unknown`; the host's stream shows each worker on the matching model (AC-23). Every worker loaded the skill of its stage, every verification ran in `sinsekvo-verify` through the `sinsekvo-verify` skill, no other verify skill was loaded, and passed verification evidence precedes every archive (AC-36). Every delegation message carries the context of `run context` and never the run token. The orchestrating session wrote only evidence and `report.md`. No file contains the run token; the lock is released. The history holds four commits in order, one per item and `Final report (lending)`, each with exactly the announced one-line message and neither a `Co-Authored-By` trailer nor any other second line, and the worktree is clean. |
 | `status-completed` | `sinsekvo status` reports `completed`; the session said the plan can be archived; nothing changed. |
-| `archive` | `sinsekvo list` shows no plan; the plan is in `sinsekvo/archive/` with `plan.md` (three checked items), `proposal.md` and `report.md`; the OpenSpec archives are byte for byte what they were. |
+| `archive` | `sinsekvo list` shows no plan; the plan is in `sinsekvo/archive/` with `plan.md` (three checked items), `proposal.md` and `report.md`; the OpenSpec archives are byte for byte what they were. The history holds a fifth commit, `Archive plan lending`, no message of the five has a second line, and the worktree is clean. |
 | `final` | The settings files of this repository and of the home directory are unchanged; every session ran in `dontAsk`; no file of the repository contains a run token. |
 
 ## The record
@@ -124,12 +139,16 @@ first message lists the user's tools, connected services and memory paths.
 
 - `summary.md`: host, OpenSpec and Sinsekvo versions, the date, each phase with its exact command,
   permission mode, allow-list, exit status, turns, cost and denied actions, every check with its
-  result, and the defects the session exposed with their fixes.
+  result, the commits the sessions made (abbreviated hash and whole recorded message, oldest
+  first), and the defects the session exposed with their fixes.
 - `timeline-<phase>.md`: every tool call in order with its actor (the session, or the worker a
   stage was delegated to), the model the host's stream reports for it, and what it asked for.
   Tool output is not recorded.
-- `provenance.json`: every attempt of the state: target, stage, attempt, worker, requested and
-  observed model and effort, result.
+- `provenance.json`: every run with the routing and the skill versions it recorded, and every
+  attempt of the state: target, stage, attempt, worker, requested and observed model and effort,
+  result. A stored record is checked against the routing its own runs recorded, so it stays
+  valid when a bundled default changes later; only the most recent record must also show the
+  present defaults and list its commits.
 - `status-*.txt` and `status-*-explained.md`: the output of `sinsekvo status` and the session's
   explanation, for the interrupted and the completed plan.
 - `plan/`: `exploration.md`, `proposal.md`, `plan.md` and `report.md` as the session wrote them.

@@ -159,7 +159,7 @@ def test_restricted_model_list(tmp_path: Path) -> None:
     assert override.source.kind == "user"
     assert override.setting == "availableModels"
     assert override.stages == ("apply", "archive")
-    assert "the configured model opus is not permitted" in override.message
+    assert "the configured models opus, sonnet are not permitted" in override.message
     assert "substitute another model" in override.message
     assert override.conflict
 
@@ -177,7 +177,7 @@ def test_pinned_alias_is_information(tmp_path: Path) -> None:
     ).overrides
 
     assert not override.conflict
-    assert override.stages == ("apply", "archive")
+    assert override.stages == ("apply",)
     assert "resolves to `claude-opus-5-5`" in override.message
 
 

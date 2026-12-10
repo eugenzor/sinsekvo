@@ -17,7 +17,7 @@
     },
     {
       "name": "sinsekvo-apply",
-      "version": "1",
+      "version": "2",
       "files": [
         "SKILL.md"
       ]
@@ -38,7 +38,7 @@
     },
     {
       "name": "sinsekvo-archive",
-      "version": "1",
+      "version": "2",
       "files": [
         "SKILL.md"
       ]

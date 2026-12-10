@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.agent import GitLog, SimulatedAgent, plan_state, prepare
+from tests.fixtures.agent import GitLog, SimulatedAgent, configure, plan_state, prepare
 from tests.fixtures.cli import run_cli
-from tests.fixtures.engine import commit_all, events_of, lock_path, write_demo_plan
+from tests.fixtures.engine import commit_all, events_of, git, lock_path, write_demo_plan
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plans import ItemSpec, chained_items
 from tests.fixtures.repos import add_change, snapshot_tree
@@ -24,7 +24,7 @@ EXPECTED_ROUTES = {
     "propose": ("sinsekvo-openspec-propose", "fable", "high"),
     "apply": ("sinsekvo-openspec-apply", "opus", "medium"),
     "verify": ("sinsekvo-verify", "fable", "high"),
-    "archive": ("sinsekvo-openspec-archive", "opus", "medium"),
+    "archive": ("sinsekvo-openspec-archive", "sonnet", "medium"),
 }
 PLAN = "sinsekvo/plans/demo/plan.md"
 
@@ -261,8 +261,6 @@ def test_failed_final_verification_then_corrective_item(
     initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
 ) -> None:
     configure_verification = {"model": "sonnet", "effort": "low"}
-    from tests.fixtures.agent import configure
-
     configure(initialized_repo, verification=configure_verification)
     agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(2))
     agent.script[("final", "verify", 1)] = "fail"
@@ -539,3 +537,285 @@ def test_item_blocked_by_exhausted_verification_is_not_counted(
         ("002", False),
     ]
     _only_reads(agent, fake_openspec)
+
+
+# Progress commits: the agent commits what the command line announces
+
+
+ITEM_MESSAGES = [f"Step {number} (sv-demo-{number:03d}-step)" for number in (1, 2, 3)]
+FINAL_MESSAGE = "Final report (demo)"
+ARCHIVE_MESSAGE = "Archive plan demo"
+
+
+def _head(repo: Path) -> str:
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def _commits_since(repo: Path, base: str) -> list[str]:
+    """The hashes of the commits after ``base``, oldest first."""
+    return git(repo, "log", "--reverse", "--format=%H", f"{base}..HEAD").split()
+
+
+def _messages_since(repo: Path, base: str) -> list[str]:
+    """The complete recorded message of every commit after ``base``, oldest first."""
+    return [
+        git(repo, "show", "--no-patch", "--format=%B", commit).removesuffix("\n\n")
+        for commit in _commits_since(repo, base)
+    ]
+
+
+def _files_of(repo: Path, commit: str) -> list[str]:
+    return git(repo, "show", "--name-only", "--format=", commit).split()
+
+
+def _uncommitted(repo: Path) -> list[str]:
+    return git(repo, "status", "--porcelain", "--untracked-files=all").splitlines()
+
+
+def _committing_agent(
+    repo: Path, fake: FakeOpenSpec, tmp_path: Path, items: int = 3
+) -> tuple[SimulatedAgent, str]:
+    """An approved plan in a clean worktree, and the commit it starts from."""
+    agent = _agent(repo, fake, tmp_path, chained_items(items))
+    return agent, _head(repo)
+
+
+def test_three_item_plan_leaves_one_commit_per_item_and_one_for_the_final_result(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path)
+    assert _start_json(agent)["autoCommit"] is True
+
+    after_each: list[list[str]] = []
+    while True:
+        before = len(agent.commits)
+        step = agent.step()
+        assert step.failed is None, step.failed
+        if len(agent.commits) > before:
+            after_each.append(_uncommitted(initialized_repo))
+        if step.next["disposition"] != "stage":
+            break
+
+    assert step.next["disposition"] == "completed"
+    announced = [*ITEM_MESSAGES, FINAL_MESSAGE]
+    assert agent.commits == announced
+    # Every message is exactly the announced line: no second line, no trailer.
+    assert _messages_since(initialized_repo, base) == announced
+    assert after_each == [[], [], [], []]
+    assert _uncommitted(initialized_repo) == []
+    first, second, _, final = _commits_since(initialized_repo, base)
+    first_files = _files_of(initialized_repo, first)
+    # The first item's commit: its source, its archived change, the merged specification, the
+    # plan directory with the checked box. The active change directory is gone.
+    assert "src/item_001.txt" in first_files
+    assert "openspec/specs/cap-001/spec.md" in first_files
+    assert any(
+        path.startswith("openspec/changes/archive/") and path.endswith("-sv-demo-001-step/tasks.md")
+        for path in first_files
+    )
+    assert PLAN in first_files
+    plan_at_first = git(initialized_repo, "show", f"{first}:{PLAN}")
+    assert plan_at_first.count("- [x] Complete") == 1
+    assert not any("item_002" in path or "sv-demo-002-step" in path for path in first_files)
+    assert "src/item_002.txt" in _files_of(initialized_repo, second)
+    assert sorted(_files_of(initialized_repo, final)) == [
+        "sinsekvo/plans/demo/metadata.json",
+        "sinsekvo/plans/demo/report.md",
+    ]
+    # Sinsekvo itself still only read Git; the commits were the agent's own calls.
+    _only_reads(agent, fake_openspec)
+    assert not {"add", "commit", "log"} & set(agent.git_log.subcommands())  # type: ignore[union-attr]
+
+
+def test_interrupted_and_continued_plan_has_one_commit_per_item(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path, items=2)
+    _start_json(agent)
+    agent.script[("002", "apply", 1)] = "interrupt-after"
+
+    assert agent.drive().interrupted
+
+    # The first item is committed; the second item's partial work is in the worktree.
+    assert _messages_since(initialized_repo, base) == ITEM_MESSAGES[:1]
+    partial = _uncommitted(initialized_repo)
+    assert "?? src/item_002.txt" in partial
+    assert any("openspec/changes/sv-demo-002-step/" in line for line in partial)
+
+    successor = agent.new_session()
+    continued = _start_json(successor)
+    assert (continued["resumed"], continued["autoCommit"]) == (True, True)
+    assert successor.drive().next["disposition"] == "completed"
+
+    assert _messages_since(initialized_repo, base) == [*ITEM_MESSAGES[:2], FINAL_MESSAGE]
+    assert _uncommitted(initialized_repo) == []
+    assert plan_state(initialized_repo)["items"]["001"]["attempts"][-1]["runId"] == agent.run_id
+    _only_reads(successor, fake_openspec)
+
+
+@pytest.mark.parametrize(
+    ("stage", "behavior", "disposition"),
+    [("apply", "fail", "blocked"), ("verify", "block", "blocked"), ("archive", "block", "blocked")],
+)
+def test_failed_or_blocked_stage_commits_nothing(
+    initialized_repo: Path,
+    fake_openspec: FakeOpenSpec,
+    tmp_path: Path,
+    stage: str,
+    behavior: str,
+    disposition: str,
+) -> None:
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path, items=2)
+    agent.script[("001", stage, 1)] = behavior  # type: ignore[assignment]
+    agent.script[("001", stage, 2)] = behavior  # type: ignore[assignment]
+    _start_json(agent)
+
+    stop = agent.drive()
+
+    assert (stop.next["disposition"], stop.next["stage"]) == (disposition, stage)
+    assert agent.commits == []
+    assert _head(initialized_repo) == base
+    if stage != "apply" or behavior != "fail":
+        assert "?? src/item_001.txt" in _uncommitted(initialized_repo)
+    assert any("sv-demo-001-step" in line for line in _uncommitted(initialized_repo))
+
+
+def test_run_without_commits_when_the_setting_is_off(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    configure(initialized_repo, execution={"auto_commit": False})
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path, items=2)
+    assert _start_json(agent)["autoCommit"] is False
+
+    assert agent.drive().next["disposition"] == "completed"
+    assert agent.release().returncode == 0
+    archived = agent.archive()
+
+    assert archived.json()["commit"] is None
+    assert agent.commits == []
+    assert _head(initialized_repo) == base
+    uncommitted = _uncommitted(initialized_repo)
+    assert "?? src/item_001.txt" in uncommitted and "?? src/item_002.txt" in uncommitted
+    assert plan_state(initialized_repo)["status"] == "archived"
+    _only_reads(agent, fake_openspec)
+
+
+def test_approved_dirty_baseline_is_never_committed(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path, items=2)
+    (initialized_repo / "work-in-progress.txt").write_text("the developer's own work\n")
+    assert _start_json(agent, "--approve-baseline")["autoCommit"] is False
+
+    assert agent.drive().next["disposition"] == "completed"
+    assert agent.release().returncode == 0
+    assert agent.archive().json()["commit"] is None
+
+    assert agent.commits == []
+    assert _head(initialized_repo) == base
+    # The developer's file was never staged or committed, and neither was the plan's work.
+    uncommitted = _uncommitted(initialized_repo)
+    assert "?? work-in-progress.txt" in uncommitted
+    assert "?? src/item_001.txt" in uncommitted
+    assert (initialized_repo / "work-in-progress.txt").read_text() == "the developer's own work\n"
+    assert git(initialized_repo, "ls-files", "work-in-progress.txt") == ""
+
+
+def test_commit_that_is_left_out_is_carried_by_the_next_one(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path)
+    agent.omit_commits.add("001")
+    _start_json(agent)
+
+    last = agent.drive()
+
+    # The command line knows nothing of the missing commit: every later stage, the items'
+    # completion and the final acceptance went on as they do otherwise.
+    assert last.next["disposition"] == "completed"
+    state = plan_state(initialized_repo)
+    assert state["status"] == "completed"
+    assert [item["status"] for item in state["items"].values()] == ["completed"] * 3
+    assert all(
+        attempt["result"] == "passed"
+        for item in state["items"].values()
+        for attempt in item["attempts"]
+    )
+    assert len([e for e in events_of(initialized_repo) if e["type"] == "item.completed"]) == 3
+    assert _checked(initialized_repo) == 3
+    # The work of the first item is in the second item's commit, under that item's message.
+    assert _messages_since(initialized_repo, base) == [*ITEM_MESSAGES[1:], FINAL_MESSAGE]
+    carried = _files_of(initialized_repo, _commits_since(initialized_repo, base)[0])
+    assert "src/item_001.txt" in carried and "src/item_002.txt" in carried
+    assert _uncommitted(initialized_repo) == []
+    _only_reads(agent, fake_openspec)
+
+
+def _completed_and_released(
+    repo: Path, fake: FakeOpenSpec, tmp_path: Path
+) -> tuple[SimulatedAgent, str]:
+    agent, _ = _committing_agent(repo, fake, tmp_path, items=1)
+    _start_json(agent)
+    assert agent.drive().next["disposition"] == "completed"
+    assert agent.release().returncode == 0
+    assert _uncommitted(repo) == []
+    return agent, _head(repo)
+
+
+def test_plan_archive_is_committed_in_a_clean_worktree(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent, completed = _completed_and_released(initialized_repo, fake_openspec, tmp_path)
+
+    archived = agent.archive()
+
+    document = archived.json()
+    assert document["commit"] == {"message": ARCHIVE_MESSAGE}
+    assert _messages_since(initialized_repo, completed) == [ARCHIVE_MESSAGE]
+    assert _uncommitted(initialized_repo) == []
+    (commit,) = _commits_since(initialized_repo, completed)
+    moved = _files_of(initialized_repo, commit)
+    assert f"{document['archivePath']}/plan.md" in moved
+    assert all(path.startswith(("sinsekvo/plans/demo/", "sinsekvo/archive/")) for path in moved)
+    # A repeated archive changes nothing and names no commit.
+    again = agent.archive()
+    assert (again.json()["changed"], again.json()["commit"]) == (False, None)
+    assert _head(initialized_repo) == commit
+    _only_reads(agent, fake_openspec)
+
+
+def test_plan_archive_is_left_uncommitted_beside_other_work(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent, completed = _completed_and_released(initialized_repo, fake_openspec, tmp_path)
+    (initialized_repo / "later-work.txt").write_text("started after the plan completed\n")
+
+    archived = agent.archive()
+
+    # The command line names the commit; the agent does not make it, because the worktree
+    # held work that is not the plan's.
+    assert archived.json()["commit"] == {"message": ARCHIVE_MESSAGE}
+    assert plan_state(initialized_repo)["status"] == "archived"
+    assert (initialized_repo / archived.json()["archivePath"] / "plan.md").is_file()
+    assert _head(initialized_repo) == completed
+    assert ARCHIVE_MESSAGE not in agent.commits
+    uncommitted = _uncommitted(initialized_repo)
+    assert "?? later-work.txt" in uncommitted
+    assert any(archived.json()["archivePath"] in line for line in uncommitted)
+
+
+def test_plan_archived_by_the_policy_is_in_the_final_commit(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    configure(initialized_repo, execution={"archive_plan_automatically": True})
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path, items=1)
+    _start_json(agent)
+
+    last = agent.drive()
+
+    assert last.next["disposition"] == "completed"
+    assert plan_state(initialized_repo)["status"] == "archived"
+    assert _messages_since(initialized_repo, base) == [ITEM_MESSAGES[0], FINAL_MESSAGE]
+    final = _files_of(initialized_repo, _commits_since(initialized_repo, base)[-1])
+    assert f"{last.next['archivePath']}/report.md" in final
+    assert _uncommitted(initialized_repo) == []

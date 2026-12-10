@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.sessions import (
+    COMMIT_MESSAGES,
     ITEMS,
     MODELS,
     PLAN_ID,
@@ -14,15 +15,18 @@ from tests.fixtures.sessions import (
     apply_stream,
     assistant_line,
     attempt,
+    conforming_commits,
     conforming_events,
     conforming_evidence,
     conforming_observations,
     conforming_state,
     delegation_lines,
     final_line,
+    git_log,
     init_line,
 )
 from tests.smoke import checks
+from tests.smoke.checks import Commit
 from tests.smoke.stream import StreamSummary, summarize
 
 VALIDATION: dict[str, Any] = {
@@ -666,3 +670,140 @@ def test_attempts_are_listed_with_their_targets() -> None:
     assert len(attempts) == 16
     assert attempts[0]["target"] == "item 001"
     assert attempts[-1]["target"] == "final"
+
+
+# Commits
+
+
+PARTIAL_WORK = ["?? shelf/overdue.py", " M openspec/changes/sv-lending-002-overdue/tasks.md"]
+
+
+def _commit_check(
+    commits: list[Commit], announced: list[str], porcelain: list[str] | None = None
+) -> checks.CheckResult:
+    return checks.check_commits(commits, announced, porcelain or [], what="the session's commits")
+
+
+def test_announced_messages_are_the_ones_the_command_line_builds() -> None:
+    everything = checks.announced_messages(ITEMS, PLAN_ID, completed=3, final=True, archived=True)
+
+    assert everything == COMMIT_MESSAGES
+    assert checks.announced_messages(ITEMS, PLAN_ID, completed=1) == COMMIT_MESSAGES[:1]
+    assert (
+        checks.announced_messages(ITEMS, PLAN_ID, completed=3, final=True) == (COMMIT_MESSAGES[:4])
+    )
+    unsafe = [{"title": 'Add `--json` & "more"', "changeId": "sv-lending-001-x"}]
+    assert checks.announced_messages(unsafe, PLAN_ID, completed=1) == [
+        "Add --json more (sv-lending-001-x)"
+    ]
+
+
+def test_git_log_is_parsed_with_the_whole_message() -> None:
+    commits = conforming_commits()
+
+    assert checks.parse_commits(git_log(commits)) == commits
+    assert checks.parse_commits("") == []
+    trailer = Commit("a" * 40, "Loans (sv-lending-001-loans)\n\nCo-Authored-By: X <x@example.com>")
+    (parsed,) = checks.parse_commits(git_log([trailer]))
+    assert parsed == trailer
+    assert parsed.subject == "Loans (sv-lending-001-loans)"
+    assert [Commit.from_json(commit.to_json()) for commit in commits] == commits
+
+
+def test_commits_of_a_completed_and_archived_session() -> None:
+    result = _commit_check(conforming_commits(), COMMIT_MESSAGES)
+
+    assert result.passed, result.problems
+    assert result.name == "commits: the session's commits"
+    assert result.facts[:2] == (
+        "1111111 Loans (sv-lending-001-loans)",
+        "2222222 Overdue (sv-lending-002-overdue)",
+    )
+    assert result.facts[-1] == "0 uncommitted path(s) in the worktree"
+    assert _commit_check(conforming_commits(4), COMMIT_MESSAGES[:4]).passed
+
+
+def test_commits_of_the_interrupted_session() -> None:
+    """The first item is committed; the partial work of the second one is not."""
+    announced = COMMIT_MESSAGES[:1]
+
+    killed = checks.check_commits(
+        conforming_commits(1), announced, PARTIAL_WORK, what="the killed session", clean=False
+    )
+    nothing_left = checks.check_commits(
+        conforming_commits(1), announced, [], what="the killed session", clean=False
+    )
+    uncommitted = checks.check_commits(
+        [], announced, PARTIAL_WORK, what="the killed session", clean=False
+    )
+    swept = checks.check_commits(
+        conforming_commits(2), announced, PARTIAL_WORK, what="the killed session", clean=False
+    )
+
+    assert killed.passed, killed.problems
+    assert nothing_left.problems == (
+        "the worktree holds no uncommitted work of the interrupted item",
+    )
+    assert uncommitted.problems == ("no commit has the message `Loans (sv-lending-001-loans)`",)
+    assert swept.problems == (
+        "commit 2222222 `Overdue (sv-lending-002-overdue)` was not announced",
+    )
+
+
+@pytest.mark.parametrize(
+    "addition",
+    [
+        "\n\nCo-Authored-By: Claude <noreply@anthropic.com>",
+        "\n\nGenerated with an agent",
+        "\nsecond line",
+    ],
+)
+def test_commit_with_a_trailer_or_any_second_line_is_named(addition: str) -> None:
+    commits = conforming_commits()
+    commits[1] = Commit(commits[1].hash, commits[1].message + addition)
+
+    (problem,) = _commit_check(commits, COMMIT_MESSAGES).problems
+
+    assert problem == (
+        "commit 2222222 `Overdue (sv-lending-002-overdue)` has more than one line: "
+        f"{addition.strip()!r}"
+    )
+
+
+def test_missing_commit_is_named() -> None:
+    commits = conforming_commits()
+    del commits[2]
+
+    assert _commit_check(commits, COMMIT_MESSAGES).problems == (
+        "no commit has the message `Report (sv-lending-003-report)`",
+    )
+    assert _commit_check(conforming_commits(4), COMMIT_MESSAGES).problems == (
+        "no commit has the message `Archive plan lending`",
+    )
+
+
+def test_reworded_extra_repeated_and_reordered_commits_are_named() -> None:
+    reworded = conforming_commits()
+    reworded[0] = Commit(reworded[0].hash, "Add loans (sv-lending-001-loans)")
+    extra = [*conforming_commits(), Commit("f" * 40, "Tidy up")]
+    repeated = [*conforming_commits(), Commit("f" * 40, COMMIT_MESSAGES[0])]
+    reordered = conforming_commits()
+    reordered[0], reordered[1] = reordered[1], reordered[0]
+
+    assert _commit_check(reworded, COMMIT_MESSAGES).problems == (
+        "no commit has the message `Loans (sv-lending-001-loans)`",
+        "commit 1111111 `Add loans (sv-lending-001-loans)` was not announced",
+    )
+    assert _commit_check(extra, COMMIT_MESSAGES).problems == (
+        "commit fffffff `Tidy up` was not announced",
+    )
+    assert "a message was committed more than once" in _problems(
+        _commit_check(repeated, COMMIT_MESSAGES)
+    )
+    assert "the commits are in the order" in _problems(_commit_check(reordered, COMMIT_MESSAGES))
+
+
+def test_worktree_must_be_clean_after_completion_and_after_the_archive() -> None:
+    result = _commit_check(conforming_commits(), COMMIT_MESSAGES, ["?? shelf/report.py"])
+
+    assert result.problems == ("the worktree is not clean: ['?? shelf/report.py']",)

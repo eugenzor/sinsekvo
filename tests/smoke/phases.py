@@ -46,10 +46,12 @@ READ_ONLY_GIT: Final = (
     "Bash(git show:*)",
     "Bash(git ls-files:*)",
 )
+# The two commands with which the apply and the archive skill commit a plan's progress.
+COMMIT_TOOLS: Final = ("Bash(git add:*)", "Bash(git commit:*)")
 PLAN_DOCUMENTS: Final = (f"Edit(sinsekvo/plans/{PLAN_ID}/**)",)
 APPLY_TOOLS: Final = (
     # The orchestrator: the Sinsekvo commands of the apply skill, the session's process ID
-    # for the run's owner, and its own two writes.
+    # for the run's owner, its own two writes, and (last in this list) the commits.
     "Bash(sinsekvo doctor:*)",
     "Bash(sinsekvo list:*)",
     "Bash(sinsekvo status:*)",
@@ -84,6 +86,7 @@ APPLY_TOOLS: Final = (
     # The move of the upstream archive workflow, inside OpenSpec's change directory.
     "Bash(mv *openspec/changes/*)",
     *READ_ONLY_GIT,
+    *COMMIT_TOOLS,
 )
 
 
@@ -148,7 +151,15 @@ PHASES: Final[Mapping[str, Phase]] = {
         Phase(
             "archive",
             f"/sinsekvo:archive {PLAN_ID}",
-            ("Bash(sinsekvo list:*)", "Bash(sinsekvo status:*)", "Bash(sinsekvo archive:*)"),
+            (
+                "Bash(sinsekvo list:*)",
+                "Bash(sinsekvo status:*)",
+                "Bash(sinsekvo archive:*)",
+                # The archive skill notes the worktree, commits the move and reads the message.
+                "Bash(git status:*)",
+                "Bash(git log:*)",
+                *COMMIT_TOOLS,
+            ),
             10,
             900,
         ),

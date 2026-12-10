@@ -51,7 +51,7 @@ Found no known vulnerabilities and no adverse project statuses in 25 packages
 ```
 
 The audit covers the runtime and the development dependencies and exits with code 0. The CI job
-`audit` repeats it on every push to `main` and every pull request and fails on a reported
+`audit` repeats it on every pull request and fails on a reported
 vulnerability. If an advisory is reported that does not apply to Sinsekvo, record it in this
 section with its ID and the reason, and pass its ID to the audit with `--ignore`; otherwise upgrade the package in the
 lock.
@@ -126,7 +126,8 @@ For the owner, in order. None of them has been performed.
    date, the specification's status row, and the installation section and known limitations of
    the README (DEV-01 in `docs/spec-review.md`); update their checks in
    `tests/fixtures/documents.py` (`CURRENT_STATUS`, `changelog_problems`) in the same change.
-4. Make sure CI is green on the commit to release, on every job.
+4. Make sure CI is green on every job of a pull request whose head is the commit to release;
+   CI runs only on pull requests, not on pushes.
 5. Build the distributions from a clean checkout of that commit with `uv build`.
 6. Check them: install the wheel into a new environment with `uv tool install` and run
    `sinsekvo --version`, `sinsekvo init` and `sinsekvo doctor` in a fresh OpenSpec repository.

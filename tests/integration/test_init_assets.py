@@ -134,7 +134,7 @@ def test_fresh_repository_installs_the_definitions(ready_repo: Path, home_dir: P
     fields = {path: _frontmatter(ready_repo / path) for path in AGENTS}
     assert {path: (f["model"], f["effort"]) for path, f in fields.items()} == {
         ".claude/agents/sinsekvo-openspec-apply.md": ("opus", "medium"),
-        ".claude/agents/sinsekvo-openspec-archive.md": ("opus", "medium"),
+        ".claude/agents/sinsekvo-openspec-archive.md": ("sonnet", "medium"),
         ".claude/agents/sinsekvo-openspec-explore.md": ("fable", "high"),
         ".claude/agents/sinsekvo-openspec-propose.md": ("fable", "high"),
         ".claude/agents/sinsekvo-verify.md": ("fable", "high"),

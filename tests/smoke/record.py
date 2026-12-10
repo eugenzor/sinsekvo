@@ -226,8 +226,9 @@ def summary_document(
     checks: Sequence[Mapping[str, Any]],
     defects: str,
     sanitizer: Sanitizer,
+    commits: Sequence[Mapping[str, str]] = (),
 ) -> str:
-    """``summary.md``: versions, phases, checks and the defects the session exposed."""
+    """``summary.md``: versions, phases, checks, commits and the defects the session exposed."""
     passed = sum(1 for check in checks if check["passed"])
     lines = [
         "# End-to-end session with Claude Code",
@@ -259,5 +260,27 @@ def summary_document(
             lines += [f"**{check['name']}**", ""]
             lines += [f"- {sanitizer.clean(str(detail))}" for detail in details]
             lines.append("")
+    lines += ["## Commits", "", *commit_lines(commits, sanitizer), ""]
     lines += ["## Defects the session exposed", "", defects.strip() or "None.", ""]
     return "\n".join(lines)
+
+
+def commit_lines(commits: Sequence[Mapping[str, str]], sanitizer: Sanitizer) -> list[str]:
+    """The commits the sessions made after the setup commit, oldest first.
+
+    Each line holds the abbreviated hash and the whole recorded message; a
+    line break inside a message is shown as ``\\n``, so that a second line is
+    never hidden.
+    """
+    if not commits:
+        return ["None."]
+    lines = [
+        "The commits the sessions made in the disposable repository after the setup commit,",
+        "oldest first, each with its whole recorded message.",
+        "",
+    ]
+    lines += [
+        f"- `{commit['hash'][:7]}` {sanitizer.clean(commit['message']).replace(chr(10), '\\n')}"
+        for commit in commits
+    ]
+    return lines

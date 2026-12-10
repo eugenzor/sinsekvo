@@ -10,6 +10,7 @@ import pytest
 from sinsekvo.installer.bundle import packaged_bundle
 from sinsekvo.resources import read_resource_bytes
 from tests.fixtures import bundle_rules as rules
+from tests.fixtures.documents import default_key_paths
 from tests.fixtures.instructions import (
     InstructionFile,
     bundled_instructions,
@@ -39,6 +40,18 @@ def _altered(file: InstructionFile, old: str, new: str) -> InstructionFile:
 
 def _apply() -> InstructionFile:
     return instruction(FILES, "skill", "sinsekvo-apply")
+
+
+def normalized_source(file: InstructionFile) -> str:
+    return rules.normalized(file.text)
+
+
+def rewrapped(text: str, old: str, new: str) -> str:
+    """``text`` with every occurrence of ``old`` replaced, wherever its lines are broken."""
+    pattern = r"\s+".join(re.escape(word) for word in old.split())
+    altered, count = re.subn(pattern, lambda _: new, text)
+    assert count >= 1, old
+    return altered
 
 
 # Skills of the release
@@ -220,6 +233,157 @@ def test_no_forbidden_literal(file: InstructionFile) -> None:
     assert rules.forbidden_literal_problems(file) == []
 
 
+@pytest.mark.parametrize("file", FILES, ids=_ids(FILES))
+def test_only_the_two_orchestrating_skills_commit(file: InstructionFile) -> None:
+    assert rules.commit_problems(file) == []
+    holds = [text for text in code_texts(file.body) if text in rules.COMMIT_COMMANDS]
+    assert bool(holds) == (file.kind == "skill" and file.name in rules.COMMITTING_SKILLS)
+
+
+COMMIT_BLOCK = '```bash\ngit add -A\ngit commit -m "<message>"\n```'
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("skill", "sinsekvo-status"),
+        ("skill", "sinsekvo-verify"),
+        ("skill", "sinsekvo-propose"),
+        ("agent", "sinsekvo-openspec-archive"),
+        ("agent", "sinsekvo-openspec-apply"),
+        ("command", "archive"),
+    ],
+)
+def test_a_third_skill_a_worker_or_a_wrapper_that_commits_is_detected(kind: str, name: str) -> None:
+    file = next(file for file in FILES if (file.kind, file.name) == (kind, name))
+    committing = replace(file, text=file.text + "\n" + COMMIT_BLOCK + "\n")
+
+    assert rules.commit_problems(committing)[:2] == [
+        f"{file.path}: `git add -A` commits; only the apply and archive skills do",
+        f'{file.path}: `git commit -m "<message>"` commits; only the apply and archive skills do',
+    ]
+    literal = rules.forbidden_literal_problems(committing)
+    assert f"{file.path}: `git add -A` is not a read-only Git command" in literal
+    assert f'{file.path}: `git commit -m "<message>"` is not a read-only Git command' in literal
+    assert f"{file.path}: names the Git command `git commit`" in literal
+
+
+def test_file_that_mentions_committing_without_forbidding_it_is_detected() -> None:
+    worker = instruction(FILES, "agent", "sinsekvo-openspec-apply")
+    explore = instruction(FILES, "skill", "sinsekvo-explore")
+
+    assert rules.commit_problems(worker) == []
+    told = replace(worker, text=worker.text + "\nWhen the tasks are done, commit the result.\n")
+    assert rules.commit_problems(told) == [
+        f"{worker.path}: mentions committing without forbidding it: "
+        "`when the tasks are done, commit the result.`"
+    ]
+    allowed = _altered(explore, "Do not commit anything.", "You may commit anything.")
+    assert rules.commit_problems(allowed) == [
+        f"{explore.path}: mentions committing without forbidding it: `you may commit anything.`"
+    ]
+
+
+@pytest.mark.parametrize("name", sorted(rules.COMMITTING_SKILLS))
+@pytest.mark.parametrize(
+    ("old", "new", "problems"),
+    [
+        (
+            'git commit -m "<message>"',
+            'git commit -am "<message>"',
+            [
+                '`git commit -am "<message>"` is not one of the two commit commands',
+                'does not hold the command `git commit -m "<message>"`',
+            ],
+        ),
+        (
+            'git commit -m "<message>"',
+            'git commit -m "<message>" --author "<author>"',
+            [
+                '`git commit -m "<message>" --author "<author>"` is not one of the two commit '
+                "commands",
+                'does not hold the command `git commit -m "<message>"`',
+            ],
+        ),
+        (
+            "git add -A",
+            "git add .",
+            [
+                "`git add .` is not one of the two commit commands",
+                "does not hold the command `git add -A`",
+            ],
+        ),
+        (
+            "git log -1 --format=%B",
+            "git log -1",
+            ["does not hold the command `git log -1 --format=%B`"],
+        ),
+        (
+            "no `Co-Authored-By` trailer, ",
+            "",
+            ["does not state `no `co-authored-by` trailer`"],
+        ),
+        (
+            "no other attribution of an AI, an agent or a tool",
+            "nothing else",
+            ["does not state `no other attribution`"],
+        ),
+        (
+            "whatever your host's default for commit messages is",
+            "unless your host adds one",
+            ["does not state `whatever your host's default for commit messages is`"],
+        ),
+        (
+            "must print exactly the message",
+            "prints the commit",
+            ["does not state `must print exactly the message`"],
+        ),
+        (
+            "make no further commit",
+            "commit again",
+            ["does not state `make no further commit`"],
+        ),
+        (
+            "never skip the repository's commit hooks",
+            "skip the hooks when they fail",
+            ["does not state `never skip the repository's commit hooks`"],
+        ),
+    ],
+)
+def test_commit_rule_detects_each_violation(
+    name: str, old: str, new: str, problems: list[str]
+) -> None:
+    file = instruction(FILES, "skill", name)
+    assert old in normalized_source(file), old
+    broken = replace(file, text=rewrapped(file.text, old, new))
+
+    assert rules.commit_problems(broken) == [f"{file.path}: {problem}" for problem in problems]
+
+
+def test_rewriting_history_cannot_be_named_as_an_option() -> None:
+    apply = _apply()
+    for addition, fragment in (
+        ("If the message is wrong, repair it with the `--amend` option.", "contains `--amend`"),
+        ("If a hook fails, pass `--no-verify`.", "contains `--no-verify`"),
+        ("Then run `git commit --amend`.", "not a read-only Git command"),
+        ("Then run `git push`.", "not a read-only Git command"),
+        ("Stage with `git add src/`.", "not a read-only Git command"),
+    ):
+        broken = replace(apply, text=apply.text + "\n" + addition + "\n")
+        assert any(fragment in problem for problem in rules.forbidden_literal_problems(broken))
+
+
+def test_other_skills_get_no_exemption_for_the_commit_commands() -> None:
+    status = instruction(FILES, "skill", "sinsekvo-status")
+    broken = replace(status, text=status.text + "\nRun `git add -A` first.\n")
+
+    assert rules.forbidden_literal_problems(broken) == [
+        f"{status.path}: `git add -A` is not a read-only Git command",
+        f"{status.path}: names the Git command `git add`",
+    ]
+    assert rules.forbidden_literal_problems(_apply()) == []
+
+
 @pytest.mark.parametrize("file", STATING_FILES, ids=_ids(STATING_FILES))
 def test_commands_are_run_plainly(file: InstructionFile) -> None:
     assert rules.plain_command_problems(file) == []
@@ -329,8 +493,17 @@ SOURCE = "\n".join(
 _CODE = re.compile(r"[a-z_]+(\.[a-z_]+)+")
 _MEMBER = re.compile(r"[a-z]+([A-Z][a-z]+)+")
 _FILE_SUFFIXES = (".md", ".json", ".jsonl", ".yaml", ".py", ".lock")
+# Keys of `sinsekvo/config.yaml` that a skill names; they have the form of an error code.
+_CONFIGURATION_KEYS = frozenset({"execution.auto_commit"})
 _MEMBER_PATHS = frozenset(
-    {"digest.value", "progress.total", "progress.remaining", "persisted.items", "evidence.path"}
+    {
+        "digest.value",
+        "progress.total",
+        "progress.remaining",
+        "persisted.items",
+        "evidence.path",
+        "commit.message",
+    }
 )
 
 
@@ -351,7 +524,9 @@ def test_every_error_code_named_in_a_skill_exists_in_the_source() -> None:
         (skill, code)
         for skill, codes in _inline("code").items()
         for code in codes
-        if not code.endswith(_FILE_SUFFIXES) and code not in _MEMBER_PATHS
+        if not code.endswith(_FILE_SUFFIXES)
+        and code not in _MEMBER_PATHS
+        and code not in _CONFIGURATION_KEYS
     }
 
     assert len({code for _, code in named}) >= 20
@@ -391,13 +566,14 @@ OUTPUT_MEMBERS = {
     "execution/session.py": (
         "sinsekvo-apply",
         ("runId", "runToken", "stateRevision", "repairs", "interruptedRun", "lockTakenOver"),
-        ("completedAt", "archivePath"),
+        ("completedAt", "archivePath", "autoCommit"),
     ),
     "execution/transitions.py": (
         "sinsekvo-apply",
-        ("status", "currentStage", "planStatus", "stateRevision"),
+        ("status", "currentStage", "planStatus", "stateRevision", "commit"),
         (),
     ),
+    "execution/plan_archive.py": ("sinsekvo-archive", ("archivePath", "commit"), ()),
     "plans/service.py": ("sinsekvo-propose", ("valid", "diagnostics", "digest"), ()),
 }
 
@@ -414,6 +590,12 @@ def test_members_a_skill_reads_are_built_by_the_command_it_names(module: str) ->
             skill,
             member,
         )
+
+
+def test_configuration_keys_exempted_from_the_code_check_are_keys_of_the_template() -> None:
+    assert set(default_key_paths()) >= _CONFIGURATION_KEYS
+    named = {code for codes in _inline("code").values() for code in codes}
+    assert named >= _CONFIGURATION_KEYS
 
 
 def test_member_paths_exempted_from_the_code_check_are_members() -> None:

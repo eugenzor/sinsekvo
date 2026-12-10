@@ -6,11 +6,17 @@ import pytest
 
 from sinsekvo.core.paths import ProjectLayout
 from sinsekvo.plans.service import validate_plan
-from tests.fixtures.bundle_rules import normalized
+from tests.fixtures.bundle_rules import (
+    COMMIT_COMMANDS,
+    READ_ONLY_GIT,
+    RECORDED_MESSAGE_COMMAND,
+    normalized,
+)
 from tests.fixtures.instructions import (
     InstructionFile,
     bundled_instructions,
     check_file,
+    code_texts,
     fences,
     instruction,
 )
@@ -346,6 +352,63 @@ def test_archive_handles_unfinished_and_archived_plans(archive: InstructionFile)
     assert "anything else: the initiative is not finished" in text
     assert "say that the apply workflow continues it, and stop" in text
     assert "`sinsekvo/archive/YYYY-MM-DD-<plan-id>/`" in text
+
+
+def test_archive_notes_the_worktree_before_it_archives(archive: InstructionFile) -> None:
+    steps = archive.body[archive.body.index("## Steps") :]
+    order = [
+        steps.index(step)
+        for step in (
+            "2. **Check it.**",
+            "3. **Note the worktree.** Run `git status --porcelain`",
+            "4. **Archive it:**",
+            "5. **Commit the move**",
+            "6. **Report.**",
+        )
+    ]
+
+    assert order == sorted(order)
+    assert "Uncommitted changes that are there now are not the archive's" in normalized(steps)
+
+
+def test_archive_commits_the_move_only_in_a_clean_worktree(archive: InstructionFile) -> None:
+    text = normalized(archive.body)
+    step = archive.body[archive.body.index("5. **Commit the move**") :]
+    commands = [fence.content for fence in fences(step) if fence.info == "bash"]
+
+    assert commands == ["\n".join((*COMMIT_COMMANDS, RECORDED_MESSAGE_COMMAND)) + "\n"]
+    assert "when both hold: the answer's `commit` is not `null`, and step 3 printed nothing" in text
+    assert "`<message>` is exactly the line the command line gave in `commit.message`" in text
+    assert "In every other case make no commit" in text
+    assert "`commit` is `null`: the plan is not committed" in text
+    assert "or the command moved nothing" in text
+    assert "the worktree held other uncommitted changes, which must not be committed" in text
+    assert "Say that the move is left uncommitted, and name the message" in text
+    assert "whether the move was committed, with the message, or is left uncommitted and why" in (
+        text
+    )
+    git = [words for words in code_texts(archive.body) if words.startswith("git ")]
+    writing = {command for command in git if command.split()[1] not in READ_ONLY_GIT}
+    assert writing == set(COMMIT_COMMANDS)
+    assert "Commit at no other moment and in no other form" in text
+    assert "do not push, tag or publish anything" in text
+
+
+def test_archive_commit_carries_no_attribution_and_is_checked(archive: InstructionFile) -> None:
+    text = normalized(archive.body)
+
+    assert "The commit message is that line and nothing else" in text
+    assert "no `Co-Authored-By` trailer" in text
+    assert 'no "Generated with" line' in text
+    assert "no other attribution of an AI, an agent or a tool" in text
+    assert "whatever your host's default for commit messages is" in text
+    assert "The third command must print exactly the message" in text
+    assert "leave the commit as it is, make no further commit" in text
+    assert "If the host denies the staging or the commit, do not look for another way" in text
+    assert "do not repeat it with other options and never skip the repository's commit hooks" in (
+        text
+    )
+    assert "Never rewrite a commit, and do not switch or create a branch" in text
 
 
 def test_status_and_archive_name_no_starting_or_approving_command(

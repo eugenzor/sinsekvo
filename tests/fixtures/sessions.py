@@ -9,7 +9,7 @@ expect the matching check to name it.
 import json
 from typing import Any
 
-from tests.smoke.checks import DEFAULT_ROUTING, STAGES, WORKERS
+from tests.smoke.checks import DEFAULT_ROUTING, STAGES, WORKERS, Commit
 
 PLAN_ID = "lending"
 ITEMS: list[dict[str, Any]] = [
@@ -17,7 +17,11 @@ ITEMS: list[dict[str, Any]] = [
     {"id": "002", "title": "Overdue", "changeId": "sv-lending-002-overdue", "dependsOn": ["001"]},
     {"id": "003", "title": "Report", "changeId": "sv-lending-003-report", "dependsOn": ["002"]},
 ]
-MODELS = {"fable": "claude-fable-5-2", "opus": "claude-opus-5-5"}
+MODELS = {
+    "fable": "claude-fable-5-2",
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+}
 RUN_1 = "11111111-1111-4111-8111-111111111111"
 RUN_2 = "22222222-2222-4222-8222-222222222222"
 TOKEN = "s3cr3tRunTokenValue0123456789abcdefghijklm"  # noqa: S105
@@ -330,3 +334,25 @@ def conforming_observations() -> list[dict[str, Any]]:
         archived.append(f"2026-12-05-{item['changeId']}")
         observations.append({"at": AT, "phase": "apply", "active": [], "archived": list(archived)})
     return observations
+
+
+COMMIT_MESSAGES = [
+    "Loans (sv-lending-001-loans)",
+    "Overdue (sv-lending-002-overdue)",
+    "Report (sv-lending-003-report)",
+    "Final report (lending)",
+    "Archive plan lending",
+]
+
+
+def conforming_commits(count: int = len(COMMIT_MESSAGES)) -> list[Commit]:
+    """The first ``count`` commits of a conforming session, each with its one-line message."""
+    return [
+        Commit(f"{number:x}" * 40, message)
+        for number, message in enumerate(COMMIT_MESSAGES[:count], 1)
+    ]
+
+
+def git_log(commits: list[Commit]) -> str:
+    """What ``git log -z --reverse --format=%H%n%B`` prints for ``commits``."""
+    return "\0".join(f"{commit.hash}\n{commit.message}\n" for commit in commits)

@@ -4,7 +4,13 @@ import pytest
 
 from sinsekvo.agents.router import WORKERS
 from sinsekvo.verification.evidence import parse_evidence
-from tests.fixtures.bundle_rules import OTHER_VERIFY_SKILLS, READ_ONLY_GIT, normalized
+from tests.fixtures.bundle_rules import (
+    COMMIT_COMMANDS,
+    OTHER_VERIFY_SKILLS,
+    READ_ONLY_GIT,
+    RECORDED_MESSAGE_COMMAND,
+    normalized,
+)
 from tests.fixtures.instructions import (
     InstructionFile,
     bundled_instructions,
@@ -289,13 +295,127 @@ def test_nothing_is_bypassed_or_rolled_back(apply: InstructionFile, text: str) -
     assert "Do not skip a test, a validation, a specification merge or an approval" in text
     assert "never pass `--skip-specs` or `--no-validate` to OpenSpec" in text
     assert (
-        "never reset, clean, check out, stash, rebase or otherwise roll back the worktree" in text
+        "Never reset, clean, check out, stash, rebase or otherwise roll back the worktree" in text
     )
-    assert "Partially finished work stays where it is" in text
-    git = [words.split() for words in code_texts(apply.body) if words.startswith("git ")]
+    assert "Partially finished work stays where it is, uncommitted" in text
+    git = [words for words in code_texts(apply.body) if words.startswith("git ")]
     assert git
-    assert {command[1] for command in git} <= READ_ONLY_GIT
-    assert "Use Git only to look" in text
+    writing = {command for command in git if command.split()[1] not in READ_ONLY_GIT}
+    assert writing == set(COMMIT_COMMANDS)
+    assert "Use Git to look (`git status --porcelain`, `git diff`)" in text
+    assert "Commit at no other moment and in no other form" in text
+    assert "Do not push, tag, publish or deploy anything" in text
+
+
+def _section(apply: InstructionFile, heading: str, following: str) -> str:
+    start = apply.body.index(heading)
+    return apply.body[start : apply.body.index(following, start)]
+
+
+def test_completed_work_is_committed_with_the_given_message(
+    apply: InstructionFile, text: str
+) -> None:
+    section = _section(apply, "## Committing completed work", "## Delegating a stage")
+    commands = [fence.content for fence in fences(section) if fence.info == "bash"]
+
+    assert commands == ["\n".join((*COMMIT_COMMANDS, RECORDED_MESSAGE_COMMAND)) + "\n"]
+    assert "run these three commands, each as a command of its own, before the next heartbeat" in (
+        text
+    )
+    assert "`<message>` is exactly the line the command line gave, character for character" in text
+    assert "The first command stages the whole worktree" in text
+    assert "Do not pick paths yourself" in text
+    assert "It is an object only when the transition completed an item" in text
+    assert "and only in a run whose `autoCommit` is `true`" in text
+    # The commit follows the closing transition and comes before the next pass of the cycle.
+    cycle = apply.body[apply.body.index("## 5. The cycle") :]
+    close = cycle.index("9. **Close the attempt.**")
+    commit = cycle.index("10. **Commit**, when the answer of 9 holds a `commit`")
+    again = cycle.index("11. **Go back to 1**")
+    assert close < commit < again
+    assert "When `commit` is `null` or the command refused, commit nothing" in text
+    assert "`commit` says whether you commit now (step 10)" in text
+
+
+def test_commit_messages_carry_no_attribution(apply: InstructionFile, text: str) -> None:
+    section = normalized(
+        _section(apply, "## Committing completed work", "### A commit that cannot be made")
+    )
+
+    assert "The commit message is that line and nothing else" in section
+    assert "no `Co-Authored-By` trailer" in section
+    assert 'no "Generated with" line' in section
+    assert "no other attribution of an AI, an agent or a tool" in section
+    assert "no second line of any kind" in section
+    assert "whatever your host's default for commit messages is" in section
+    assert "This is the developer's instruction for the commits of a plan" in section
+    assert "The third command must print exactly the message" in section
+    assert "leave the commit as it is, make no further commit" in section
+    assert "report the given message and the recorded one" in section
+    assert "That default does not apply to the commits of this skill" in text
+
+
+def test_nothing_is_committed_at_any_other_moment(apply: InstructionFile, text: str) -> None:
+    assert "That is the only moment at which anything is committed" in text
+    assert (
+        "Commit at no other moment: not after a stage that did not complete its target, not "
+        "after a failed, blocked or refused transition, not before a stage, and not to save "
+        "unfinished work" in text
+    )
+    assert "Never rewrite a commit, whatever is wrong with it" in text
+    assert "do not switch or create a branch" in text
+    assert "The commit goes onto the branch that is checked out" in text
+    assert "The work of an item that is not completed stays uncommitted in the worktree" in text
+
+
+def test_run_that_commits_nothing_is_announced(text: str) -> None:
+    assert "`autoCommit` says whether this run commits" in text
+    assert "Tell the developer in one line, before the first stage" in text
+    assert "`false`: this run commits nothing" in text
+    assert "because `execution.auto_commit` is `false` in `sinsekvo/config.yaml`" in text
+    assert "or because the plan started on uncommitted changes" in text
+    assert "Make no commit during such a run" in text
+    # The developer learns it before they approve a dirty baseline.
+    row = text[text.index("| 3, `worktree.dirty` |") :]
+    row = row[: row.index("| 3, `provenance.changed` |")]
+    assert "a plan that starts on uncommitted changes is never committed" in row
+    assert "so that their work is not staged together with an item's" in row
+    assert "they commit their own work first and you start again without the option" in row
+
+
+def test_commit_that_cannot_be_made_ends_the_run(apply: InstructionFile, text: str) -> None:
+    section = normalized(_section(apply, "### A commit that cannot be made", "## Delegating"))
+
+    for situation in (
+        "| The host denies the staging or the commit |",
+        "| The commit command exits with an error: a commit hook of the repository rejects it, "
+        "or no author identity is configured |",
+        "| The recorded message differs from the given one |",
+    ):
+        assert situation in section, situation
+    assert section.count('Go to "End the run"') == 3
+    assert "Do not look for another way to commit" in section
+    assert "the denied command, the message the commit should have had, and the two remedies" in (
+        section
+    )
+    assert "allowing the two commands in the host" in section
+    assert "setting `execution.auto_commit` to `false` in `sinsekvo/config.yaml`" in section
+    assert "Do not repeat it with other options" in section
+    assert "never skip the repository's commit hooks" in section
+    assert "Leave the commit as it is and make no further commit" in section
+    assert "is already recorded as completed: you close no attempt for it" in section
+    assert "the next commit of the plan stages the whole worktree and therefore carries this" in (
+        section
+    )
+
+
+def test_final_result_is_committed(text: str) -> None:
+    assert (
+        'When the answer names a `commit`, commit now as "Committing completed work" says: '
+        "this commit holds `report.md`, the completion record and, when the plan was archived "
+        "by itself, the move of the plan directory" in text
+    )
+    assert "the commits you made, by their messages, or that the run committed nothing" in text
 
 
 def test_final_stage_and_report(apply: InstructionFile, text: str) -> None:

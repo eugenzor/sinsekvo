@@ -25,6 +25,7 @@ from sinsekvo.errors import (
     LockConflictError,
 )
 from sinsekvo.execution.approval import approval_mismatch, never_approved
+from sinsekvo.execution.commits import plan_is_committed
 from sinsekvo.execution.plan_access import Workspace, check_approval, validate_with_state
 from sinsekvo.execution.plan_archive import archive_repair
 from sinsekvo.execution.policy import is_resumable, open_attempt
@@ -92,7 +93,11 @@ class PreflightFailedError(IncompatibleEnvironmentError):
 
 @dataclass(frozen=True)
 class StartResult:
-    """What ``run start`` reports. A completed or archived plan has no run."""
+    """What ``run start`` reports. A completed or archived plan has no run.
+
+    ``auto_commit`` says whether the agent commits the progress of this run; it
+    is ``None`` without a run.
+    """
 
     plan_id: str
     status: str
@@ -106,6 +111,7 @@ class StartResult:
     routing: dict[str, Any] | None = None
     skill_versions: dict[str, str] | None = None
     baseline: dict[str, Any] | None = None
+    auto_commit: bool | None = None
     completed_at: str | None = None
     archive_path: str | None = None
     resumed_targets: list[str] = field(default_factory=list)
@@ -126,6 +132,7 @@ class StartResult:
             "routing": self.routing,
             "skillVersions": self.skill_versions,
             "baseline": self.baseline,
+            "autoCommit": self.auto_commit,
             "resumed": self.resumed,
             "resumedTargets": self.resumed_targets,
             "repairs": self.repairs,
@@ -151,6 +158,7 @@ class StartResult:
         if self.interrupted_run is not None:
             lines.append(f"Ended interrupted run {self.interrupted_run}")
         lines += [f"Repaired [{repair['code']}]: {repair['message']}" for repair in self.repairs]
+        lines.append(f"Automatic commits: {'on' if self.auto_commit else 'off'}")
         return lines
 
 
@@ -511,6 +519,7 @@ def _start_locked(
         routing=routing_json,
         skill_versions=dict(record.skill_versions),
         baseline=None if current is None else current.model_dump(mode="json", by_alias=True),
+        auto_commit=plan_is_committed(workspace.loaded.config, updated),
         resumed_targets=resumed_targets,
         repairs=[repair.to_json() for repair in outcome.repairs],
         interrupted_run=ended,

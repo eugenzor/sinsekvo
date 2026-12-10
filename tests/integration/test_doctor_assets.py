@@ -342,7 +342,7 @@ def test_effort_level_equal_to_every_stage(initialized_repo: Path, home_dir: Pat
 
 def test_restricted_model_list(initialized_repo: Path, home_dir: Path) -> None:
     settings = write_settings(
-        home_dir / ".claude" / "settings.json", {"availableModels": ["sonnet", "haiku"]}
+        home_dir / ".claude" / "settings.json", {"availableModels": ["haiku"]}
     )
 
     (error,) = _errors(_doctor(initialized_repo, home_dir), "host.overrides")

@@ -57,6 +57,7 @@ def test_successful_transition_as_json(agent: SimulatedAgent) -> None:
         "currentStage": "explore",
         "planStatus": "running",
         "stateRevision": 3,
+        "commit": None,
     }
     assert result.stderr == ""
     attempt = plan_state(agent.repo)["items"]["001"]["attempts"][0]
@@ -352,7 +353,7 @@ def test_different_model_blocks(agent: SimulatedAgent) -> None:
     _unchanged(agent, step.closed, "provenance.mismatch", 3)
     item = plan_state(agent.repo)["items"]["001"]
     assert (item["status"], item["stage"]) == ("blocked", "apply")
-    assert item["attempts"][-1]["provenance"]["observedModel"] == "sonnet"
+    assert item["attempts"][-1]["provenance"]["observedModel"] == "haiku"
     assert item["attempts"][-1]["result"] == "blocked"
 
 

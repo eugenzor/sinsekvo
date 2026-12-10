@@ -9,6 +9,8 @@
 
 - [x] 2.1 In `.github/workflows/ci.yml`, change every `astral-sh/setup-uv@v10` to `@v10.4.2`, `actions/checkout@v7` to `@v7.0.1` and `actions/setup-node@v7` to `@v7.2.0`, in all four jobs. Verify that `grep -n "uses:" .github/workflows/ci.yml` shows only exact tags and that the test from 1.1 now passes.
 
+- [x] 2.2 Run the workflow only on pull requests: drop the `push` trigger from `.github/workflows/ci.yml` and update the trigger test, `docs/release.md` and the Purpose of `openspec/specs/continuous-integration/spec.md`. Verify that `uv run pytest tests/unit/test_ci_workflow.py` passes.
+
 ## 3. Gates
 
 - [x] 3.1 Run `uv run ruff check .`, `uv run ruff format --check .` and `uv run mypy`, then `. ~/.nvm/nvm.sh && SINSEKVO_REQUIRE_OPENSPEC=1 SINSEKVO_REQUIRE_UV=1 uv run pytest`. Verify that all four pass with nothing skipped.

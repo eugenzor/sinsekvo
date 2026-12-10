@@ -40,12 +40,12 @@ def _project() -> dict[str, Any]:
     return tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))
 
 
-def test_workflow_runs_on_pushes_and_pull_requests() -> None:
+def test_workflow_runs_only_on_pull_requests() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 
     # YAML 1.1 reads the bare key ``on`` as the boolean true.
     triggers = workflow[True]
-    assert set(triggers) == {"push", "pull_request"}
+    assert set(triggers) == {"pull_request"}
     assert workflow["permissions"] == {"contents": "read"}
 
 

@@ -2,16 +2,26 @@
 
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+from sinsekvo.execution.commits import archive_message, final_message, item_message
+from sinsekvo.plans.models import parse_plan
 from tests.smoke.checks import DEFAULT_ROUTING, WORKERS, model_matches
-from tests.smoke.phases import PHASES
+from tests.smoke.phases import PHASES, PLAN_ID
 from tests.smoke.workspace import REPOSITORY
 
 SMOKE = REPOSITORY / "docs" / "smoke"
 RECORDS = sorted(path for path in SMOKE.iterdir() if path.is_dir())
+LATEST = RECORDS[-1]
+# A record keeps the routing of its day. The one of 2026-12-07 was made while archive
+# defaulted to `opus`; as long as it is the most recent record, it is compared with the
+# defaults it ran under instead of the present ones.
+DEFAULTS_OF_ITS_DAY: Mapping[str, Mapping[str, tuple[str, str]]] = {
+    "2026-12-07-claude-code": {**DEFAULT_ROUTING, "archive": ("opus", "medium")},
+}
 _UNMASKED_TOKEN = re.compile(
     r"--run-token[= ]+(?!<run-token>)\S|\"runToken\"\s*:\s*\"(?!<run-token>)"
 )
@@ -68,9 +78,10 @@ def test_summary_names_host_versions_date_and_every_phase(record: Path) -> None:
 
 
 @pytest.mark.parametrize("record", RECORDS, ids=lambda record: record.name)
-def test_provenance_covers_every_stage_with_the_default_routing(record: Path) -> None:
+def test_provenance_covers_every_stage_with_the_routing_of_its_run(record: Path) -> None:
     provenance = json.loads((record / "provenance.json").read_text(encoding="utf-8"))
     attempts = provenance["attempts"]
+    routing = {run["run"]: run["routing"] for run in provenance["runs"]}
     passed = {(a["target"], a["stage"]) for a in attempts if a["result"] == "passed"}
 
     assert provenance["status"] in ("completed", "archived")
@@ -79,8 +90,9 @@ def test_provenance_covers_every_stage_with_the_default_routing(record: Path) ->
         ("final", "verify"),
     }
     for attempt in attempts:
-        model, effort = DEFAULT_ROUTING[attempt["stage"]]
-        assert attempt["worker"] == WORKERS[attempt["stage"]]
+        route = routing[attempt["run"]][attempt["stage"]]
+        model, effort = route["model"], route["effort"]
+        assert attempt["worker"] == route["worker"] == WORKERS[attempt["stage"]]
         assert (attempt["requestedModel"], attempt["requestedEffort"]) == (model, effort)
         assert model_matches(model, attempt["observedModel"])
         assert attempt["observedEffort"] in ("unknown", effort)
@@ -91,6 +103,56 @@ def test_provenance_covers_every_stage_with_the_default_routing(record: Path) ->
         range(1, interrupted + 1)
     )
     assert all(len(run["skillVersions"]) == 6 for run in provenance["runs"])
+
+
+def test_most_recent_record_shows_the_default_routing() -> None:
+    provenance = json.loads((LATEST / "provenance.json").read_text(encoding="utf-8"))
+    defaults = DEFAULTS_OF_ITS_DAY.get(LATEST.name, DEFAULT_ROUTING)
+    expected = {
+        stage: {"worker": WORKERS[stage], "model": model, "effort": effort}
+        for stage, (model, effort) in defaults.items()
+    }
+
+    assert LATEST.name.endswith("-claude-code")
+    assert [run["routing"] for run in provenance["runs"]] == [expected] * len(provenance["runs"])
+    assert {attempt["stage"] for attempt in provenance["attempts"]} == set(expected)
+
+
+def _listed_commits(summary: str) -> list[str]:
+    """The messages of the section ``Commits`` of a summary, in its order."""
+    section = summary[summary.index("\n## Commits\n") :]
+    section = section[: section.index("\n## ", 1)]
+    return [
+        match.group(1)
+        for line in section.splitlines()
+        if (match := re.fullmatch(r"- `[0-9a-f]{7}` (.*)", line))
+    ]
+
+
+def test_most_recent_record_lists_the_commits_of_the_session() -> None:
+    summary = (LATEST / "summary.md").read_text(encoding="utf-8")
+    if LATEST.name in DEFAULTS_OF_ITS_DAY:
+        # Made before a plan's progress was committed: that session committed nothing.
+        assert "## Commits" not in summary
+        return
+    parsed = parse_plan(
+        (LATEST / "plan" / "plan.md").read_bytes(), plan_id=PLAN_ID, path="plan/plan.md"
+    )
+    assert parsed.plan is not None, parsed.diagnostics
+    announced = [
+        *(item_message(item.title, item.change_id) for item in parsed.plan.items),
+        final_message(PLAN_ID),
+        archive_message(PLAN_ID),
+    ]
+
+    assert _listed_commits(summary) == announced
+    assert len(announced) == 5
+    for check in (
+        "commits: the killed session committed item 001 and left the work of item 002 uncommitted",
+        "commits: every item and the final result are committed with the announced message",
+        "commits: the archived plan is committed and no message has a second line",
+    ):
+        assert f"| passed | {check} |" in summary
 
 
 @pytest.mark.parametrize("record", RECORDS, ids=lambda record: record.name)

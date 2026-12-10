@@ -147,6 +147,19 @@ def porcelain(session: Session) -> list[str]:
     return [line for line in output.splitlines() if line.strip()]
 
 
+def read_commits(session: Session) -> list[checks.Commit]:
+    """The commits made since the setup commit; they are kept for the record."""
+    if "setupCommit" not in session.data:
+        raise HarnessError(
+            f"{session.workspace.root} was set up before the commits of a session were "
+            "checked; start a new session in an empty work directory"
+        )
+    log = workspace.commit_log(session.repo, session.env, session.data["setupCommit"])
+    commits = checks.parse_commits(log)
+    session.data["commits"] = [commit.to_json() for commit in commits]
+    return commits
+
+
 def read_events(session: Session) -> list[dict[str, Any]]:
     path = session.repo / "sinsekvo" / ".runtime" / PLAN_ID / "events.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
@@ -183,6 +196,7 @@ def step_setup(session: Session) -> list[CheckResult]:
     path, version = workspace.installed_sinsekvo(session.workspace, session.env)
     workspace.create_repository(session.workspace, session.env)
     session.data.update(
+        setupCommit=workspace.head(session.repo, session.env),
         versions={**versions, "sinsekvo": version, "wheel": wheel},
         date=datetime.now(UTC).strftime("%Y-%m-%d"),
         model=session.model,
@@ -274,6 +288,13 @@ def step_apply_interrupted(session: Session) -> list[CheckResult]:
         ),
         checks.check_discovery(summary.session),
         checks.check_skill_loaded(summary, "sinsekvo-apply"),
+        checks.check_commits(
+            read_commits(session),
+            checks.announced_messages(plan_items(session), PLAN_ID, completed=1),
+            porcelain(session),
+            what="the killed session committed item 001 and left the work of item 002 uncommitted",
+            clean=False,
+        ),
     ]
 
 
@@ -348,6 +369,12 @@ def step_apply(session: Session) -> list[CheckResult]:
                 if holds
             ),
         ),
+        checks.check_commits(
+            read_commits(session),
+            checks.announced_messages(items, PLAN_ID, completed=len(items), final=True),
+            porcelain(session),
+            what="every item and the final result are committed with the announced message",
+        ),
     ]
 
 
@@ -372,6 +399,18 @@ def step_archive(session: Session) -> list[CheckResult]:
         ),
         checks.check_unchanged(
             before, tree_digests(openspec_archives), "archive: the OpenSpec archives"
+        ),
+        checks.check_commits(
+            read_commits(session),
+            checks.announced_messages(
+                plan_items(session),
+                PLAN_ID,
+                completed=len(plan_items(session)),
+                final=True,
+                archived=True,
+            ),
+            porcelain(session),
+            what="the archived plan is committed and no message has a second line",
         ),
     ]
 
@@ -488,6 +527,7 @@ def record_command(workdir: Path, out: Path, defects: Path | None) -> int:
             checks=session.data.get("checks", []),
             defects=defects.read_text(encoding="utf-8") if defects else "",
             sanitizer=sanitizer,
+            commits=session.data.get("commits", []),
         )
     }
     for run in runs:

@@ -153,7 +153,7 @@ def test_default_routing_of_the_definitions() -> None:
         "sinsekvo-openspec-propose.md": ("fable", "high"),
         "sinsekvo-openspec-apply.md": ("opus", "medium"),
         "sinsekvo-verify.md": ("fable", "high"),
-        "sinsekvo-openspec-archive.md": ("opus", "medium"),
+        "sinsekvo-openspec-archive.md": ("sonnet", "medium"),
     }
     for path, data in rendered.items():
         assert _frontmatter(data)[0]["name"] == path.removeprefix(".claude/agents/")[:-3]

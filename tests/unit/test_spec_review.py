@@ -91,6 +91,37 @@ def test_not_implemented_by_design_only_for_the_non_goals_and_extensions() -> No
     ]
 
 
+def test_non_goal_that_exists_is_a_deviation_of_a_row_that_stays_by_design() -> None:
+    rows = {row.number: row for row in parse_review(_review()).rows}
+
+    assert rows["2.2"].status == rows["18"].status == "not implemented by design"
+    assert rows["2.2"].deviations == rows["18"].deviations == ("DEV-31",)
+    # In every other row a named deviation still needs the status that says so.
+    altered = _replace(
+        _review(),
+        "Specs: `plan-status`, `plan-listing`. | — |",
+        "Specs: `plan-status`, `plan-listing`. | DEV-31 |",
+    )
+    assert review_problems(_specification(), altered) == [
+        "row 6.4: 'implemented with deviation' exactly when deviations are named"
+    ]
+
+
+def test_commits_and_the_archive_model_are_recorded_deviations() -> None:
+    review = parse_review(_review())
+    deviations = {deviation.id: deviation for deviation in review.deviations}
+    referencing = {
+        ident: sorted(row.number for row in review.rows if ident in row.deviations)
+        for ident in ("DEV-31", "DEV-32")
+    }
+
+    assert referencing == {"DEV-31": ["12", "18", "2.2"], "DEV-32": ["12", "16", "19", "4.3"]}
+    assert (deviations["DEV-31"].section, deviations["DEV-31"].user_visible) == ("2.2", "yes")
+    assert (deviations["DEV-32"].section, deviations["DEV-32"].user_visible) == ("4.3", "yes")
+    assert "`execution.auto_commit: false`" in deviations["DEV-31"].behavior
+    assert "`sonnet` with effort `medium`" in deviations["DEV-32"].behavior
+
+
 def test_unknown_deviation_is_named() -> None:
     altered = _replace(
         _review(),

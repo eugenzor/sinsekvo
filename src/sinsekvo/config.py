@@ -99,6 +99,7 @@ class ExecutionSettings(_Settings):
     stop_on_failure: bool
     allow_dirty_worktree: bool
     archive_plan_automatically: bool
+    auto_commit: bool
 
 
 class VerificationSettings(_Settings):

@@ -15,7 +15,7 @@ openspec:
       model: opus
       effort: medium
     archive:
-      model: opus
+      model: sonnet
       effort: medium
 agent:
   provider: claude-code
@@ -25,6 +25,7 @@ execution:
   stop_on_failure: true
   allow_dirty_worktree: false
   archive_plan_automatically: false
+  auto_commit: true
 verification:
   model: fable
   effort: high

@@ -36,7 +36,7 @@ def test_default_routing() -> None:
         "propose": ("fable", "high"),
         "apply": ("opus", "medium"),
         "verify": ("fable", "high"),
-        "archive": ("opus", "medium"),
+        "archive": ("sonnet", "medium"),
     }
 
 
@@ -69,7 +69,7 @@ def test_custom_apply_settings_do_not_affect_other_stages(tmp_path: Path) -> Non
     routes = resolve_routes(loaded)
 
     assert (routes[Stage.APPLY].model, routes[Stage.APPLY].effort) == ("sonnet", "low")
-    assert (routes[Stage.ARCHIVE].model, routes[Stage.ARCHIVE].effort) == ("opus", "medium")
+    assert (routes[Stage.ARCHIVE].model, routes[Stage.ARCHIVE].effort) == ("sonnet", "medium")
     assert (routes[Stage.EXPLORE].model, routes[Stage.EXPLORE].effort) == ("fable", "high")
 
 

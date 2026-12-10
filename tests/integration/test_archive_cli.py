@@ -334,6 +334,8 @@ def test_repeated_archive(initialized_repo: Path, fake_openspec: FakeOpenSpec) -
 
     assert again.returncode == 0, again.stderr
     assert (again.json()["archivePath"], again.json()["changed"]) == (first["archivePath"], False)
+    assert first["commit"] == {"message": "Archive plan demo"}
+    assert again.json()["commit"] is None
     assert content_snapshot(initialized_repo / "sinsekvo") == before
 
 

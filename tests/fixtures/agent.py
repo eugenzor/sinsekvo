@@ -10,6 +10,13 @@ logged with ``FAKE_OPENSPEC_ACTOR=agent`` so that tests can tell them from
 Sinsekvo's, and Sinsekvo's Git invocations are logged by a wrapper on the
 search path.
 
+When the answer of ``run transition`` or ``archive`` names a commit, the
+driver stages the worktree and commits it with exactly the given message, as
+the apply and archive skills have an agent do. That is a Git call of its own,
+which the wrapper does not log: the log holds only what Sinsekvo ran.
+``omit_commits`` names the targets whose commit the driver leaves out, like
+an agent whose host denied the command.
+
 Each agent has a session: a sleeping child process that it names as the
 run's owner with ``--owner-pid``. Ending the session kills that process, as
 an agent session that dies abruptly would, and leaves every record behind.
@@ -55,6 +62,8 @@ Behavior = Literal[
     "interrupt-after",
 ]
 INTERRUPTIONS = frozenset({"interrupt-before", "interrupt-after"})
+# What the `mismatch` behavior reports as observed: a model no stage of a test requests.
+MISMATCHED_MODEL = "haiku"
 
 
 def configure(repo: Path, *, sync: bool = True, **sections: Mapping[str, Any]) -> None:
@@ -147,6 +156,10 @@ class SimulatedAgent:
     # capability's requirement, or modifies it when the base specification
     # already holds it; an unmapped item adds its own capability ``cap-<id>``.
     capabilities: dict[str, str] = field(default_factory=dict)
+    # Targets whose announced commit is not made: an item ID, ``final`` or ``archive``.
+    omit_commits: set[str] = field(default_factory=set)
+    # The messages of the commits this agent and its earlier sessions made, in order.
+    commits: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         weakref.finalize(self, _end_process, self.session)
@@ -257,6 +270,38 @@ class SimulatedAgent:
         return self.cli(
             "run", "release", self.plan_id, "--run-id", self.run_id, "--run-token", self.token
         )
+
+    def archive(self) -> CliResult:
+        """The archive skill: note the worktree, archive the plan, commit the move if clean."""
+        clean = not self.git("status", "--porcelain")
+        result = self.cli("archive", self.plan_id, "--json")
+        if result.returncode == 0 and clean:
+            self.commit("archive", result.json()["commit"])
+        return result
+
+    # The agent's own Git calls
+
+    def git(self, *args: str) -> str:
+        """Run Git as the agent, outside the log of Sinsekvo's own invocations."""
+        completed = subprocess.run(
+            ["git", "-c", "user.name=Agent", "-c", "user.email=agent@example.com", *args],
+            cwd=self.repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return completed.stdout
+
+    def commit(self, target: str, announced: Mapping[str, Any] | None) -> None:
+        """Stage everything and commit with the announced message; check what was recorded."""
+        if announced is None or target in self.omit_commits:
+            return
+        message = announced["message"]
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "-m", message)
+        # Git prints the recorded message followed by one empty line.
+        assert self.git("log", "-1", "--format=%B") == f"{message}\n\n"
+        self.commits.append(message)
 
     # Upstream work, done as the agent
 
@@ -445,11 +490,13 @@ class SimulatedAgent:
         )
         observed = None
         if self.report_observed:
-            model = "sonnet" if behavior == "mismatch" else offered["model"]
+            model = MISMATCHED_MODEL if behavior == "mismatch" else offered["model"]
             observed = (model, offered["effort"])
         step.closed = self.transition(
             item_id, stage, outcome, revision=revision, evidence=evidence, observed=observed
         )
+        if step.closed.returncode == 0:
+            self.commit(item_id or "final", step.closed.json()["commit"])
         return step
 
     def _interrupt(self, step: Step) -> Step:

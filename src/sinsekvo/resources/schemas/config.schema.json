@@ -82,6 +82,10 @@
           "title": "Archive Plan Automatically",
           "type": "boolean"
         },
+        "auto_commit": {
+          "title": "Auto Commit",
+          "type": "boolean"
+        },
         "max_attempts_per_stage": {
           "minimum": 1,
           "title": "Max Attempts Per Stage",
@@ -96,7 +100,8 @@
         "max_attempts_per_stage",
         "stop_on_failure",
         "allow_dirty_worktree",
-        "archive_plan_automatically"
+        "archive_plan_automatically",
+        "auto_commit"
       ],
       "title": "ExecutionSettings",
       "type": "object"
