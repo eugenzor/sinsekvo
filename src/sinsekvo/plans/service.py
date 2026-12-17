@@ -12,7 +12,7 @@ from sinsekvo.errors import InvalidInputError
 from sinsekvo.plans import diagnostics as codes
 from sinsekvo.plans.collisions import CollisionCache, collision_diagnostics
 from sinsekvo.plans.diagnostics import Diagnostic, has_errors, sort_diagnostics
-from sinsekvo.plans.digest import ApprovalDigest, approval_digest
+from sinsekvo.plans.digest import DIGEST_VERSION, ApprovalDigest, approval_digest
 from sinsekvo.plans.directory import (
     EXPLORATION_FILE,
     METADATA_FILE,
@@ -172,6 +172,23 @@ class RecordResult:
         )
 
 
+def current_digest(
+    document: PlanDocument, companions: dict[str, bytes], version_1_approval: str | None
+) -> ApprovalDigest:
+    """The digest a plan is reported and compared with.
+
+    Version 1 when ``version_1_approval``, the digest of an approval that may
+    have been recorded under version 1, equals the version 1 digest of the plan;
+    version 2 in every other case. A version 1 and a version 2 value never
+    coincide, so a version 2 approval passed here never selects version 1.
+    """
+    if version_1_approval is not None:
+        earlier = approval_digest(document, companions, version=1)
+        if earlier.value == version_1_approval:
+            return earlier
+    return approval_digest(document, companions, version=DIGEST_VERSION)
+
+
 def _validate_directory(
     layout: ProjectLayout,
     directory: PlanDirectory,
@@ -179,6 +196,7 @@ def _validate_directory(
     openspec_dir: Path,
     owned_change_ids: frozenset[str],
     collisions: CollisionCache | None = None,
+    version_1_approval: str | None = None,
 ) -> ValidationResult:
     usable, found = check_companions(directory)
     diagnostics = list(found)
@@ -237,7 +255,7 @@ def _validate_directory(
         companions = (
             {PROPOSAL_FILE: directory.read(PROPOSAL_FILE)} if PROPOSAL_FILE in usable else {}
         )
-        digest = approval_digest(document, companions)
+        digest = current_digest(document, companions, version_1_approval)
     return ValidationResult(
         plan_id=directory.plan_id,
         path=plan_path,
@@ -255,13 +273,15 @@ def validate_plan(
     openspec_dir: Path,
     owned_change_ids: frozenset[str] = frozenset(),
     collisions: CollisionCache | None = None,
+    version_1_approval: str | None = None,
 ) -> ValidationResult:
     """Validate ``sinsekvo/plans/<plan_id>/``. Nothing is written and no program is started.
 
     ``owned_change_ids`` are the change IDs the caller knows this plan owns;
     an OpenSpec change with one of them is not a collision. A plan that has
     never been started owns none. ``collisions`` shares the readings of other
-    plans across the validations of one invocation.
+    plans across the validations of one invocation. ``version_1_approval``
+    selects the digest version, as :func:`current_digest` describes.
     """
     directory = locate_plan_directory(layout, plan_id)
     return _validate_directory(
@@ -270,6 +290,7 @@ def validate_plan(
         openspec_dir=openspec_dir,
         owned_change_ids=owned_change_ids,
         collisions=collisions,
+        version_1_approval=version_1_approval,
     )
 
 
@@ -292,6 +313,7 @@ def record_activity(
     openspec_dir: Path,
     owned_change_ids: frozenset[str] = frozenset(),
     at: datetime | None = None,
+    version_1_approval: str | None = None,
 ) -> RecordResult:
     """Record exploration or proposal activity in ``metadata.json``.
 
@@ -322,7 +344,11 @@ def record_activity(
         )
     else:
         result = _validate_directory(
-            layout, directory, openspec_dir=openspec_dir, owned_change_ids=owned_change_ids
+            layout,
+            directory,
+            openspec_dir=openspec_dir,
+            owned_change_ids=owned_change_ids,
+            version_1_approval=version_1_approval,
         )
         if result.document is None or result.digest is None:
             raise PlanInvalidError(result)

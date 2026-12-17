@@ -22,7 +22,12 @@ from sinsekvo.persistence.intents import IntentRecord, completion_intent_name, w
 from sinsekvo.persistence.lock import LockRecord
 from sinsekvo.persistence.runtime import RuntimePaths
 from sinsekvo.persistence.state import PlanState
-from sinsekvo.plans.completion import write_marker
+from sinsekvo.plans.completion import (
+    StagesNotWritableError,
+    completion_line_ending,
+    write_marker,
+    write_marker_and_stages,
+)
 from sinsekvo.plans.digest import ApprovalDigest
 from sinsekvo.plans.directory import (
     METADATA_FILE,
@@ -32,6 +37,8 @@ from sinsekvo.plans.directory import (
     locate_plan_directory,
 )
 from sinsekvo.plans.metadata import load_metadata, open_metadata, record_completion, save_metadata
+from sinsekvo.plans.models import PlanDocument
+from sinsekvo.reporting.stage_table import StageTableError, stages_section
 from sinsekvo.verification.fingerprint import (
     SPECS_PART,
     Fingerprint,
@@ -183,14 +190,34 @@ def tick_checkbox(
 ) -> None:
     """Re-read and re-validate the plan, compare the approval, then set the item's marker.
 
-    The state already records the item as completed. A plan that no longer
-    matches its approval is invalidated; a plan edited after the re-read is
-    never overwritten.
+    The state already records the item as completed. Under an approval of
+    digest version 2 the item's ``Stages`` section is inserted in the same
+    replacement; when it cannot be, only the marker is set. A plan that no
+    longer matches its approval is invalidated; a plan edited after the re-read
+    is never overwritten.
     """
     valid = validate_with_state(workspace, paths.plan_id, state)
     if check_approval(state, valid.digest) != "matches":
         invalidate(paths, state, valid.digest, at, lock)
+    section = (
+        completed_section(valid.document, state, item_id) if valid.digest.version >= 2 else None
+    )
+    if section is not None:
+        try:
+            write_marker_and_stages(valid.document, item_id, section)
+            return
+        except StagesNotWritableError:
+            pass
     write_marker(valid.document, item_id, checked=True)
+
+
+def completed_section(document: PlanDocument, state: PlanState, item_id: str) -> bytes | None:
+    """The ``Stages`` section of a completed item from its records; ``None`` if it has none."""
+    try:
+        newline = completion_line_ending(document, item_id)
+        return stages_section(state.items[item_id].attempts, newline)
+    except (StagesNotWritableError, StageTableError):
+        return None
 
 
 def report_problem(workspace: Workspace, plan_id: str) -> GateFailure | None:

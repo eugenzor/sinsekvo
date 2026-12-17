@@ -9,6 +9,7 @@ whose budget allows, and records the run with a snapshot of the routing,
 configuration and managed assets it starts under.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -23,12 +24,20 @@ from sinsekvo.errors import (
     IncompatibleEnvironmentError,
     InvalidInputError,
     LockConflictError,
+    SinsekvoError,
 )
 from sinsekvo.execution.approval import approval_mismatch, never_approved
-from sinsekvo.execution.commits import plan_is_committed
+from sinsekvo.execution.commits import announcement, own_files_message, plan_is_committed
 from sinsekvo.execution.plan_access import Workspace, check_approval, validate_with_state
 from sinsekvo.execution.plan_archive import archive_repair
-from sinsekvo.execution.policy import is_resumable, open_attempt
+from sinsekvo.execution.policy import (
+    STAGE_FAILED,
+    Target,
+    enter_apply,
+    is_resumable,
+    open_attempt,
+    remedies,
+)
 from sinsekvo.execution.provenance import (
     ProvenanceSnapshot,
     current_routing,
@@ -36,7 +45,9 @@ from sinsekvo.execution.provenance import (
     snapshot_differences,
     snapshot_of,
 )
-from sinsekvo.execution.worktree import uncommitted_changes
+from sinsekvo.execution.repair_policy import REPAIR_CODES, admit
+from sinsekvo.execution.worktree import all_uncommitted_changes, uncommitted_changes
+from sinsekvo.installer.manifest import load_manifest
 from sinsekvo.persistence.events import new_transition
 from sinsekvo.persistence.liveness import process_exists
 from sinsekvo.persistence.lock import (
@@ -69,6 +80,11 @@ from sinsekvo.reconcile.engine import Report, reconcile
 from sinsekvo.reconcile.findings import Finding as ReconcileFinding
 from sinsekvo.reconcile.observe import Observation, observe
 from sinsekvo.reconcile.repairs import apply_repairs
+from sinsekvo.verification.evidence import (
+    ImplementationEvidence,
+    VerificationEvidence,
+    load_evidence,
+)
 
 PREFLIGHT_FAILED = "preflight.failed"
 WORKTREE_DIRTY = "worktree.dirty"
@@ -112,9 +128,12 @@ class StartResult:
     skill_versions: dict[str, str] | None = None
     baseline: dict[str, Any] | None = None
     auto_commit: bool | None = None
+    # The message of a commit of Sinsekvo's own files the agent makes before the first stage.
+    commit_message: str | None = None
     completed_at: str | None = None
     archive_path: str | None = None
     resumed_targets: list[str] = field(default_factory=list)
+    returned_to_apply: list[str] = field(default_factory=list)
     repairs: list[dict[str, Any]] = field(default_factory=list)
     interrupted_run: str | None = None
     lock_taken_over: dict[str, Any] | None = None
@@ -133,8 +152,10 @@ class StartResult:
             "skillVersions": self.skill_versions,
             "baseline": self.baseline,
             "autoCommit": self.auto_commit,
+            "commit": announcement(self.commit_message),
             "resumed": self.resumed,
             "resumedTargets": self.resumed_targets,
+            "returnedToApply": self.returned_to_apply,
             "repairs": self.repairs,
             "interruptedRun": self.interrupted_run,
             "lockTakenOver": self.lock_taken_over,
@@ -158,7 +179,13 @@ class StartResult:
         if self.interrupted_run is not None:
             lines.append(f"Ended interrupted run {self.interrupted_run}")
         lines += [f"Repaired [{repair['code']}]: {repair['message']}" for repair in self.repairs]
+        lines += [
+            f"Item {item_id} returned to apply to repair its failed verification"
+            for item_id in self.returned_to_apply
+        ]
         lines.append(f"Automatic commits: {'on' if self.auto_commit else 'off'}")
+        if self.commit_message is not None:
+            lines.append(f"Commit Sinsekvo's own files first: {self.commit_message}")
         return lines
 
 
@@ -222,12 +249,37 @@ def _baseline(workspace: Workspace, plan_id: str, approve_baseline: bool, stamp:
     )
 
 
-def _resume_blocked(state: PlanState, max_attempts: int) -> list[str]:
-    """Unblock every blocked target whose budget allows; refuse if one cannot continue."""
+RepairCheck = Callable[[Target], bool]
+
+
+def _remediation(stuck: list[tuple[str, Target]]) -> str:
+    return remedies({target.blocker.code for _, target in stuck if target.blocker is not None})
+
+
+def _failed_by_verdict(target: Target) -> bool:
+    """Whether the item's last Verify attempt was closed as failed by the verifier's verdict."""
+    if not isinstance(target, ItemState) or target.stage != "verify":
+        return False
+    verifications = [attempt for attempt in target.attempts if attempt.stage == "verify"]
+    return bool(verifications) and (verifications[-1].result, verifications[-1].reason) == (
+        "failed",
+        STAGE_FAILED,
+    )
+
+
+def _resume_blocked(
+    state: PlanState, max_attempts: int, repair_admitted: RepairCheck
+) -> tuple[list[str], list[str]]:
+    """Unblock every blocked target that may continue; refuse if one cannot.
+
+    An item whose last Verify attempt failed by verdict resumes at Apply in a
+    new round, so that the findings are repaired before Verify runs again.
+    Returns the resumed targets and the items returned to Apply.
+    """
     approval = state.approval
     if approval is None:
         raise RuntimeError("blocked targets are resumed only under a current approval")
-    targets: list[tuple[str, Any]] = [
+    targets: list[tuple[str, Target]] = [
         (item_id, item) for item_id, item in state.items.items() if item.status == "blocked"
     ]
     if state.final.status == "blocked":
@@ -235,29 +287,70 @@ def _resume_blocked(state: PlanState, max_attempts: int) -> list[str]:
     stuck = [
         (name, target)
         for name, target in targets
-        if not is_resumable(target, approval.digest, max_attempts)
+        if not is_resumable(target, approval.digest, max_attempts) and not repair_admitted(target)
     ]
     if stuck:
         details = "; ".join(
             f"{name} at {target.blocker.stage}: [{target.blocker.code}] {target.blocker.message}"
             for name, target in stuck
+            if target.blocker is not None
         )
         raise BlockedError(
-            f"the plan is blocked and its attempt budget is exhausted: {details}",
+            f"the plan is blocked and cannot continue under the current approval: {details}",
             code=RUN_BLOCKED,
-            remediation="resolve the blocker, revise the plan and approve it again",
+            remediation=_remediation(stuck),
         )
-    for _, target in targets:
+    returned = []
+    for name, target in targets:
         target.status = "running"
         target.blocker = None
-    return [name for name, _ in targets]
+        if isinstance(target, ItemState) and _failed_by_verdict(target):
+            enter_apply(target)
+            returned.append(name)
+    return [name for name, _ in targets], returned
 
 
-# Repairs that may finish the bookkeeping of a completed or archived plan.
+def _repair_check(workspace: Workspace, paths: RuntimePaths, state: PlanState) -> RepairCheck:
+    """Whether the current configuration admits the repair a repair blocker refused.
+
+    The files are those of the blocked attempt's evidence: the ``outside``
+    findings of a failed verification, or the repairs an Apply attempt listed.
+    """
+    config = workspace.loaded.config
+
+    def admitted(target: Target) -> bool:
+        blocker = target.blocker
+        if not isinstance(target, ItemState) or blocker is None:
+            return False
+        if blocker.code not in REPAIR_CODES:
+            return False
+        attempts = [attempt for attempt in target.attempts if attempt.stage == blocker.stage]
+        evidence = attempts[-1].evidence if attempts else None
+        if evidence is None:
+            return False
+        try:
+            document = load_evidence(paths, evidence.path).document
+        except SinsekvoError:
+            return False
+        if isinstance(document, VerificationEvidence):
+            files = document.outside_files()
+        elif isinstance(document, ImplementationEvidence):
+            files = document.repaired_files()
+        else:
+            return False
+        refusal = admit(state, files, config.execution.adaptive_repair, config.openspec.root)
+        return bool(files) and refusal is None
+
+    return admitted
+
+
+# Repairs that may finish the bookkeeping of a completed or archived plan, or restore what
+# Sinsekvo wrote into it.
 _TERMINAL_REPAIRS = frozenset(
     {
         codes.EVENTS_MISSING,
         codes.CHECKBOX_MISSING,
+        codes.STAGES_MISMATCH,
         codes.COMPLETION_RECORD_MISSING,
         codes.ARCHIVE_PENDING,
         codes.ARCHIVE_POLICY_PENDING,
@@ -288,8 +381,9 @@ def _is_terminal(observation: Observation) -> bool:
 def _terminal(workspace: Workspace, observation: Observation, at: datetime) -> StartResult | None:
     """The existing result of a completed or archived plan, from its records alone.
 
-    A lock is taken only when a crash left bookkeeping pending; nothing else
-    is written, so no timestamp moves.
+    A lock is taken only when a crash left bookkeeping pending or a ``Stages``
+    section differs from the records; nothing else is written, so no timestamp
+    moves.
     """
     if not _is_terminal(observation):
         return None
@@ -411,6 +505,20 @@ def _acknowledged(
     return previous.digest()
 
 
+def _own_files_commit(workspace: Workspace, state: PlanState) -> str | None:
+    """The message of a commit of Sinsekvo's own files, when the plan is committed."""
+    approval = state.approval
+    if approval is None or not plan_is_committed(workspace.loaded.config, state):
+        return None
+    try:
+        stored = load_manifest(workspace.layout)
+    except SinsekvoError:
+        stored = None
+    managed = [] if stored is None else [entry.path for entry in stored.manifest.assets]
+    entries = all_uncommitted_changes(workspace.layout.root)
+    return own_files_message(entries, state.plan_id, approval.plan_revision, managed)
+
+
 def _interrupt_open_attempts(state: PlanState, stamp: str) -> list[str]:
     """Close every open attempt as ``interrupted``: it was requested under the old routing."""
     closed = []
@@ -456,8 +564,10 @@ def _start_locked(
         else None
     )
     resumed = _has_progress(state)
-    resumed_targets = _resume_blocked(
-        state, workspace.loaded.config.execution.max_attempts_per_stage
+    resumed_targets, returned_to_apply = _resume_blocked(
+        state,
+        workspace.loaded.config.execution.max_attempts_per_stage,
+        _repair_check(workspace, paths, state),
     )
     routing = current_routing(workspace.loaded)
     record = RunRecord(
@@ -491,6 +601,7 @@ def _start_locked(
                 "acknowledgedProvenance": acknowledged,
                 "baseline": baseline_json,
                 "resumedTargets": resumed_targets,
+                "returnedToApply": returned_to_apply,
             },
         ),
     )
@@ -503,6 +614,7 @@ def _start_locked(
     updated.run = record
     updated.runs.append(record.model_copy(deep=True))
     updated.status = "running"
+    commit_message = _own_files_commit(workspace, updated)
     persist(paths, updated)
     current = updated.baseline
     interrupted = any(repair.code == codes.RUN_INTERRUPTED for repair in outcome.repairs)
@@ -520,7 +632,9 @@ def _start_locked(
         skill_versions=dict(record.skill_versions),
         baseline=None if current is None else current.model_dump(mode="json", by_alias=True),
         auto_commit=plan_is_committed(workspace.loaded.config, updated),
+        commit_message=commit_message,
         resumed_targets=resumed_targets,
+        returned_to_apply=returned_to_apply,
         repairs=[repair.to_json() for repair in outcome.repairs],
         interrupted_run=ended,
     )

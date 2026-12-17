@@ -33,6 +33,8 @@ VALID: dict[str, tuple[tuple[str, bool], ...]] = {
     "literal-prompt.md": _TWO_ITEMS,
     "whitespace-prompt.md": _TWO_ITEMS,
     "prose-and-lists.md": _TWO_ITEMS,
+    "stages.md": _TWO_ITEMS,
+    "stages-crlf.md": _TWO_ITEMS,
 }
 
 INVALID: dict[str, Expected] = {
@@ -133,6 +135,7 @@ INVALID: dict[str, Expected] = {
     "item-section-duplicate.md": ((codes.ITEM_SECTION_DUPLICATE, 49),),
     "item-section-unknown.md": ((codes.ITEM_SECTION_UNKNOWN, 49),),
     "item-criteria-empty.md": ((codes.ITEM_CRITERIA_EMPTY, 39),),
+    "item-stages-unchecked.md": ((codes.ITEM_STAGES_UNCHECKED, 33),),
     # Prompt fence
     "prompt-missing.md": ((codes.PROMPT_MISSING, 43), (codes.PROMPT_EXTRA_CONTENT, 45)),
     "prompt-multiple.md": ((codes.PROMPT_MULTIPLE, 49),),

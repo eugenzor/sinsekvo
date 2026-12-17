@@ -11,7 +11,7 @@ from tests.fixtures.cli import CliResult, run_cli
 from tests.fixtures.crash import CHECKBOX_WRITE, KILLED, METADATA_WRITE, STATE_WRITE
 from tests.fixtures.engine import commit_all, events_of, lock_path, state_of, write_demo_plan
 from tests.fixtures.fake import FakeOpenSpec
-from tests.fixtures.plans import chained_items
+from tests.fixtures.plans import chained_items, stages_of, strip_stages
 from tests.fixtures.processes import dead_pid
 from tests.fixtures.reconciling import (
     archive_dirs,
@@ -372,13 +372,30 @@ def test_killed_before_the_checkbox_write(
     assert step.closed is not None and step.closed.returncode == KILLED
     plan_before = plan_file(initialized_repo).read_bytes()
     attempts = len(state_of(initialized_repo)["items"]["001"]["attempts"])
+    found = run_cli("run", "reconcile", "demo", "--json", cwd=initialized_repo).json()
+    assert [(f["code"], f["itemId"]) for f in found["findings"]] == [
+        ("plan.checkbox_missing", "001")
+    ]
+    assert b"#### Stages" not in plan_before
 
     result = _recover(agent, "--run-id", agent.run_id, "--run-token", agent.token)
 
     assert result.returncode == 0, result.stderr
+    assert [r["code"] for r in result.json()["repairs"]] == ["plan.checkbox_missing"]
     plan_after = plan_file(initialized_repo).read_bytes()
-    assert len(plan_after) == len(plan_before)
-    assert sum(1 for a, b in zip(plan_before, plan_after, strict=True) if a != b) == 1
+    section = stages_of(plan_after, "001")
+    assert section is not None
+    assert section.startswith(b"\n#### Stages\n")
+    unchanged = strip_stages(plan_after)
+    assert len(unchanged) == len(plan_before)
+    assert sum(1 for a, b in zip(plan_before, unchanged, strict=True) if a != b) == 1
+    approval = state_of(initialized_repo)["approval"]["digest"]
+    assert (
+        run_cli("plan", "validate", "demo", "--json", cwd=initialized_repo).json()["digest"][
+            "value"
+        ]
+        == approval
+    )
     assert len(state_of(initialized_repo)["items"]["001"]["attempts"]) == attempts
     assert len(archive_dirs(initialized_repo, CHANGE_1)) == 1
 

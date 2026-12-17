@@ -57,6 +57,8 @@ def _initiative(repo: Path, home: Path, fake: FakeOpenSpec) -> None:
     _ok(run_cli("status", "demo", cwd=repo))
     _ok(run_cli("list", "--json", cwd=repo))
     successor = agent.new_session()
+    # Its closing transitions name their workers, so the transcripts are read under the guard.
+    successor.transcripts = True
     _ok(successor.start())
     last = successor.drive()
     assert last.next["disposition"] == "completed", last
@@ -71,6 +73,9 @@ def test_every_command_runs_without_a_network_attempt(
     _initiative(openspec_repo, home_dir, fake_openspec)
 
     assert guard.attempts() == []
+    assert any(
+        "--worker-id" in argv for argv in guard.sinsekvo_invocations() if "transition" in argv
+    )
     tree = command_tree()
     exercised = command_paths(guard.sinsekvo_invocations(), tree)
     assert exercised == leaf_commands(tree)

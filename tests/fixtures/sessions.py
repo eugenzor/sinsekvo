@@ -68,18 +68,28 @@ def assistant_line(
     tool_use_id: str,
     parent: str | None = None,
     model: str = MODELS["fable"],
+    message_id: str | None = None,
+    usage: tuple[int, int, int, int] | None = None,
 ) -> str:
+    message: dict[str, Any] = {
+        "model": model,
+        "content": [{"type": "tool_use", "id": tool_use_id, "name": tool, "input": arguments}],
+    }
+    if message_id is not None:
+        message["id"] = message_id
+    if usage is not None:
+        message["usage"] = {
+            "input_tokens": usage[0],
+            "output_tokens": usage[1],
+            "cache_creation_input_tokens": usage[2],
+            "cache_read_input_tokens": usage[3],
+        }
     return _line(
         {
             "type": "assistant",
             "session_id": SESSION_ID,
             "parent_tool_use_id": parent,
-            "message": {
-                "model": model,
-                "content": [
-                    {"type": "tool_use", "id": tool_use_id, "name": tool, "input": arguments}
-                ],
-            },
+            "message": message,
         }
     )
 
@@ -138,8 +148,14 @@ def delegation_lines(
     worker: str | None = None,
     model: str | None = None,
     skill: str | None = None,
+    usage: tuple[int, int, int, int] | None = None,
 ) -> list[str]:
-    """The parent's delegation of one stage and what its worker did, as stream lines."""
+    """The parent's delegation of one stage and what its worker did, as stream lines.
+
+    With ``usage``, each of the worker's two model calls states those token
+    counts, and the Agent tool's result names the worker's agent ID
+    (:func:`agent_id`).
+    """
     from tests.smoke.checks import STAGE_SKILLS
 
     name = worker or WORKERS[stage]
@@ -158,6 +174,8 @@ def delegation_lines(
             tool_use_id=f"toolu_skill_{number}",
             parent=identifier,
             model=ran_on,
+            message_id=None if usage is None else f"msg_{number}_1",
+            usage=usage,
         ),
         assistant_line(
             "Bash",
@@ -165,10 +183,21 @@ def delegation_lines(
             tool_use_id=f"toolu_bash_{number}",
             parent=identifier,
             model=ran_on,
+            message_id=None if usage is None else f"msg_{number}_2",
+            usage=usage,
         ),
         result_line_of_tool(f"toolu_bash_{number}", "6 passed in 0.02s", parent=identifier),
-        result_line_of_tool(identifier, f"Outcome: passed\nModel: {ran_on}"),
+        result_line_of_tool(
+            identifier,
+            f"Outcome: passed\nModel: {ran_on}"
+            + ("" if usage is None else f"\nagentId: {agent_id(number)}"),
+        ),
     ]
+
+
+def agent_id(number: int) -> str:
+    """The agent ID the host returns for the worker of delegation ``number``."""
+    return f"a{number:02d}f3c9e1b7d"
 
 
 def apply_stream(*, with_result: bool = True, first: int = 0) -> list[str]:

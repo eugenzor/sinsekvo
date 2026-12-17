@@ -4,7 +4,7 @@ import json
 
 from sinsekvo.resources import read_resource_bytes
 from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
-from tests.fixtures.release import SKILL_VERSIONS, WORKERS
+from tests.fixtures.release import AGENT_VERSIONS, SKILL_VERSIONS, WORKERS
 from tests.fixtures.released import (
     RECORD,
     as_document,
@@ -26,7 +26,7 @@ def test_record_covers_the_release() -> None:
         [
             *(("skill", skill, SKILL_VERSIONS[skill]) for skill in SKILLS),
             *(("command", workflow, "1") for workflow in WORKFLOWS),
-            *(("agent", worker, "2") for worker in WORKERS),
+            *(("agent", worker, AGENT_VERSIONS[worker]) for worker in WORKERS),
         ]
     )
     assert set(current) <= set(recorded_assets())
@@ -107,19 +107,41 @@ def test_recorded_digests_of_the_first_release_are_unchanged() -> None:
         assert recorded[key] == f"sha256:{digest}", key
 
 
-def test_only_the_two_committing_skills_have_a_second_version() -> None:
-    """The other four skills and the five worker templates keep their bytes and versions."""
+# What the second release, in which the apply and archive skills began to commit, recorded.
+SECOND_RELEASE = {
+    ("skill", "sinsekvo-apply", "2"): (
+        "73afddfae25ef4990a43bfb6ad72db83d2ea5668f7545c65d45e5207631e2d91"
+    ),
+    ("skill", "sinsekvo-archive", "2"): (
+        "429c9ccdd18e602c33c97e8a0f9647641a24522d5a5061b46451fab66d13b440"
+    ),
+}
+
+
+def test_recorded_digests_of_the_second_release_are_unchanged() -> None:
+    recorded = recorded_assets()
+
+    for key, digest in SECOND_RELEASE.items():
+        assert recorded[key] == f"sha256:{digest}", key
+
+
+def test_every_raised_version_has_new_bytes_and_the_rest_keep_theirs() -> None:
+    """A version is raised only for changed bytes; the wrappers and three workers keep theirs."""
     current = current_assets()
     recorded = recorded_assets()
 
-    second = sorted(name for kind, name, version in recorded if kind == "skill" and version == "2")
-    assert second == ["sinsekvo-apply", "sinsekvo-archive"]
-    for kind, name, version in FIRST_RELEASE:
-        if name in second:
-            assert recorded[kind, name, "2"] != recorded[kind, name, "1"]
-            assert current[kind, name, "2"] == recorded[kind, name, "2"]
-        else:
-            assert current[kind, name, version] == f"sha256:{FIRST_RELEASE[kind, name, version]}"
+    for (kind, name, version), digest in current.items():
+        previous = str(int(version) - 1)
+        if (kind, name, previous) in recorded:
+            assert recorded[kind, name, previous] != digest, (kind, name, version)
+    unchanged = [key for key in FIRST_RELEASE if key in current]
+    assert sorted(name for _, name, _ in unchanged) == [
+        "sinsekvo-openspec-archive",
+        "sinsekvo-openspec-explore",
+        "sinsekvo-verify",
+    ]
+    for key in unchanged:
+        assert current[key] == f"sha256:{FIRST_RELEASE[key]}", key
 
 
 def test_changed_byte_without_a_new_version_is_detected() -> None:
@@ -130,8 +152,10 @@ def test_changed_byte_without_a_new_version_is_detected() -> None:
 
     (problem,) = release_problems(altered, recorded_assets())
 
-    assert "the content of skill `sinsekvo-apply` differs from what was released as version 2" in (
-        problem
+    version = SKILL_VERSIONS["sinsekvo-apply"]
+    assert (
+        f"the content of skill `sinsekvo-apply` differs from what was released as version {version}"
+        in problem
     )
     assert "raise its version in index.json" in problem
 

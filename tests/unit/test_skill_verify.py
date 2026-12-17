@@ -137,22 +137,24 @@ def test_verification_is_native(verify: InstructionFile) -> None:
         assert other not in verify.text
 
 
-def test_examples_are_a_passed_item_a_failed_item_and_a_passed_final(
+def test_examples_are_passed_and_failed_items_and_a_passed_final(
     examples: list[VerificationEvidence],
 ) -> None:
     assert [(example.item_id, example.outcome) for example in examples] == [
         ("001", "passed"),
         ("001", "failed"),
+        ("002", "failed"),
         (None, "passed"),
     ]
-    assert examples[2].fingerprint.change is None
+    assert {example.schema_version for example in examples} == {2}
+    assert examples[3].fingerprint.change is None
     assert examples[0].fingerprint.change is not None
 
 
 def test_passed_examples_satisfy_the_verification_gate(
     examples: list[VerificationEvidence],
 ) -> None:
-    for example in (examples[0], examples[2]):
+    for example in (examples[0], examples[3]):
         failure = verification_exit(
             example,
             checks=[list(check.argv) for check in example.checks],
@@ -173,6 +175,8 @@ def test_failed_example_carries_a_finding_for_the_repair(
     assert [finding.severity for finding in failed.findings] == ["major"]
     assert failed.findings[0].file == "reports/csv_writer.py"
     assert failed.findings[0].line == 31
+    assert failed.findings[0].origin == "item"
+    assert failed.outside_files() == []
     assert [result.result for result in failed.criteria] == ["unmet", "met"]
     failure = verification_exit(
         failed,
@@ -199,3 +203,56 @@ def test_worker_report_names_the_model_rule(verify: InstructionFile) -> None:
 
     assert "the model identifier your host context states for you, or `unknown`" in text
     assert "the path of the evidence file" in text
+
+
+def test_failed_example_outside_the_item_names_the_file_to_repair(
+    examples: list[VerificationEvidence],
+) -> None:
+    outside = examples[2]
+
+    assert [finding.origin for finding in outside.findings] == ["outside"]
+    assert outside.outside_files() == ["tests/fixtures/report_tables.py"]
+    assert "3 of 20 times alone" in outside.findings[0].message
+    assert "keep every assertion of the test" in outside.findings[0].message
+    assert [check.result for check in outside.checks] == ["failed", "passed"]
+    assert [result.result for result in outside.criteria] == ["met", "met"]
+
+
+def test_failing_checks_are_classified_by_origin(verify: InstructionFile) -> None:
+    text = normalized(verify.body)
+
+    assert "## Failures the item did not cause" in verify.body
+    assert "decide for every failing check and every regression whether the item caused it" in text
+    assert "Run the failing test alone, several times" in text
+    assert "the configured check stays recorded as failed in `checks`" in text
+    assert "Compare the files of the failure" in text
+    assert "with the files the item changed" in text
+    assert "Suggest no repair of that test" in text
+    assert 'When you cannot show which, the origin is `"item"`' in text
+
+
+def test_verdict_rule_for_failures_outside_the_item(verify: InstructionFile) -> None:
+    text = normalized(verify.body)
+
+    assert (
+        "for a failure the item did not cause, in a file that a pattern of "
+        "`adaptiveRepair.paths` matches while `adaptiveRepair.remaining` is at least 1" in text
+    )
+    assert (
+        "a failure the item did not cause whose repair needs a file that no pattern matches, "
+        "or `remaining` is 0" in text
+    )
+    assert "for a repair outside the policy, name the file and the repair" in text
+    assert "The repair policy is the `adaptiveRepair` member of the run context alone" in text
+
+
+def test_recorded_repairs_are_reviewed(verify: InstructionFile) -> None:
+    text = normalized(verify.body)
+
+    assert "## Recorded adaptive repairs" in verify.body
+    assert "review the change of every repaired file with `git diff HEAD`" in text
+    assert (
+        "A repair that removes, skips or weakens what a test asserts about specified behavior, "
+        'or that changes specified behavior, is a `major` finding with the origin `"item"`' in text
+    )
+    assert "When `recorded` is empty, there is nothing to review" in text

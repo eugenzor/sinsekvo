@@ -11,13 +11,28 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.agent import GitLog, SimulatedAgent, configure, plan_state, prepare
+from sinsekvo.persistence.state import PlanState
+from tests.fixtures.agent import (
+    FLAKY_TEST,
+    TRANSCRIPT_MODEL,
+    GitLog,
+    SimulatedAgent,
+    configure,
+    configure_checks,
+    plan_state,
+    prepare,
+)
 from tests.fixtures.cli import run_cli
 from tests.fixtures.engine import commit_all, events_of, git, lock_path, write_demo_plan
 from tests.fixtures.fake import FakeOpenSpec
-from tests.fixtures.plans import ItemSpec, chained_items
+from tests.fixtures.plans import ItemSpec, chained_items, stages_of
+from tests.fixtures.reconciling import complete_through, set_checkbox
 from tests.fixtures.repos import add_change, snapshot_tree
+from tests.fixtures.runtime import edit_state
 
+# USD per million tokens; one delegation of the simulated agent costs $0.1925 at these rates.
+TRANSCRIPT_RATES = {"input": 10, "output": 50, "cache_write": 12.5, "cache_read": 1}
+TRANSCRIPT_COST = 192_500
 READ_ONLY_GIT = {"rev-parse", "status", "ls-files"}
 EXPECTED_ROUTES = {
     "explore": ("sinsekvo-openspec-explore", "fable", "high"),
@@ -434,11 +449,9 @@ def test_manual_checkmarks_are_reported_then_resolved(
     agent.advance_to("002", "explore")
     assert agent.pause().returncode == 0
     plan = initialized_repo / PLAN
-    original = plan.read_bytes()
-    edited = original.replace(b"- [x] Complete", b"- [ ] Complete", 1)
-    third = edited.index(b"### 003")
-    edited = edited[:third] + edited[third:].replace(b"- [ ] Complete", b"- [x] Complete", 1)
-    plan.write_bytes(edited)
+    set_checkbox(initialized_repo, "001", checked=False)
+    set_checkbox(initialized_repo, "003", checked=True)
+    third = plan.read_bytes().index(b"### 003")
     before = snapshot_tree(initialized_repo / "sinsekvo")
 
     status = agent.cli("status", "demo", "--json").json()
@@ -580,6 +593,32 @@ def _committing_agent(
     return agent, _head(repo)
 
 
+def test_plan_applied_from_an_untracked_plan_directory(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    configure_checks(initialized_repo)
+    commit_all(initialized_repo)
+    base = _head(initialized_repo)
+    directory = write_demo_plan(initialized_repo, chained_items(2)).parent
+    (directory / "proposal.md").write_text("# Proposal\n\nThe demo initiative.\n")
+    agent = SimulatedAgent(initialized_repo, fake_openspec, in_process=False)
+    agent.git_log = GitLog(tmp_path)
+    assert agent.approve().returncode == 0
+    assert agent.start().returncode == 0
+
+    last = agent.drive()
+
+    assert last.next["disposition"] == "completed", last
+    announced = ["Plan demo revision 1", *ITEM_MESSAGES[:2], FINAL_MESSAGE]
+    assert agent.commits == announced
+    # Every recorded message is exactly the announced line.
+    assert _messages_since(initialized_repo, base) == announced
+    assert _uncommitted(initialized_repo) == []
+    first = _commits_since(initialized_repo, base)[0]
+    assert {PLAN, "sinsekvo/plans/demo/proposal.md"} <= set(_files_of(initialized_repo, first))
+    _only_reads(agent, fake_openspec)
+
+
 def test_three_item_plan_leaves_one_commit_per_item_and_one_for_the_final_result(
     initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
 ) -> None:
@@ -625,6 +664,47 @@ def test_three_item_plan_leaves_one_commit_per_item_and_one_for_the_final_result
     # Sinsekvo itself still only read Git; the commits were the agent's own calls.
     _only_reads(agent, fake_openspec)
     assert not {"add", "commit", "log"} & set(agent.git_log.subcommands())  # type: ignore[union-attr]
+
+
+def test_each_completed_item_gains_its_stages_section(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    configure(initialized_repo, sync=False, pricing={TRANSCRIPT_MODEL: TRANSCRIPT_RATES})
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path)
+    agent.transcripts = True
+    assert agent.start().returncode == 0
+
+    while True:
+        step = agent.step()
+        assert step.failed is None, step.failed
+        state = plan_state(initialized_repo)
+        data = (initialized_repo / PLAN).read_bytes()
+        completed = [i for i, item in state["items"].items() if item["status"] == "completed"]
+        assert [i for i in ("001", "002", "003") if stages_of(data, i) is not None] == completed
+        assert data.count(b"#### Stages") == len(completed)
+        validation = run_cli("plan", "validate", "demo", "--json", cwd=initialized_repo).json()
+        assert validation["valid"] is True
+        assert validation["digest"]["value"] == state["approval"]["digest"]
+        if step.next["disposition"] != "stage":
+            break
+
+    assert step.next["disposition"] == "completed"
+    state = plan_state(initialized_repo)
+    data = (initialized_repo / PLAN).read_bytes()
+    for item_id in ("001", "002", "003"):
+        section = stages_of(data, item_id)
+        assert section is not None
+        for attempt in state["items"][item_id]["attempts"]:
+            assert attempt["usage"]["costMicroUsd"] == TRANSCRIPT_COST
+        # Every stage of the item ran one delegation of 50,000 tokens at the configured rates.
+        assert section.count(b"| 50k ") == 5
+        assert section.count(b"| ~$0.19 ") == 5
+    first = _commits_since(initialized_repo, base)[0]
+    plan_at_first = git(initialized_repo, "show", f"{first}:{PLAN}")
+    assert plan_at_first.count("#### Stages") == 1
+    assert stages_of(plan_at_first.encode(), "001") == stages_of(data, "001")
+    assert _uncommitted(initialized_repo) == []
+    _only_reads(agent, fake_openspec)
 
 
 def test_interrupted_and_continued_plan_has_one_commit_per_item(
@@ -819,3 +899,149 @@ def test_plan_archived_by_the_policy_is_in_the_final_commit(
     final = _files_of(initialized_repo, _commits_since(initialized_repo, base)[-1])
     assert f"{last.next['archivePath']}/report.md" in final
     assert _uncommitted(initialized_repo) == []
+
+
+# Adaptive repair, amendment and the upgrade of a plan in progress
+
+
+def _status(repo: Path) -> dict[str, Any]:
+    result = run_cli("status", "demo", "--json", cwd=repo)
+    assert result.returncode == 0, result.stderr
+    document = result.json()
+    assert isinstance(document, dict)
+    return document
+
+
+def _stages_of(agent: SimulatedAgent, item_id: str) -> list[str]:
+    return [
+        step.next["stage"]
+        for step in agent.history
+        if step.next["disposition"] == "stage" and step.next["itemId"] == item_id
+    ]
+
+
+def test_flaky_test_of_an_earlier_item_is_repaired_within_the_policy(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    stub = initialized_repo / FLAKY_TEST
+    stub.parent.mkdir(parents=True)
+    stub.write_text("def test_stub():\n    assert True\n")
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path)
+    agent.script[("002", "verify", 1)] = "fail-outside"
+    agent.script[("002", "apply", 2)] = "repair"
+    assert agent.start().returncode == 0
+
+    last = agent.drive()
+
+    assert last.next["disposition"] == "completed", last
+    stages = ["explore", "propose", "apply", "verify", "apply", "verify", "archive"]
+    assert _stages_of(agent, "002") == stages
+    announced = [*ITEM_MESSAGES, FINAL_MESSAGE]
+    assert agent.commits == announced
+    assert _messages_since(initialized_repo, base) == announced
+    second = _commits_since(initialized_repo, base)[1]
+    assert FLAKY_TEST in _files_of(initialized_repo, second)
+    assert stub.read_text() == "def test_stub():\n    assert True\n# repaired by item 002\n"
+    status = _status(initialized_repo)
+    assert status["persisted"]["adaptiveRepairs"] == {
+        "used": 1,
+        "limit": 5,
+        "repairs": [{"itemId": "002", "attempt": 2, "files": [FLAKY_TEST]}],
+    }
+    text = run_cli("status", "demo", cwd=initialized_repo).stdout
+    assert f"Adaptive repairs (1 of 5):\n  002 apply #2: {FLAKY_TEST}\n" in text
+    report = (initialized_repo / "sinsekvo" / "plans" / "demo" / "report.md").read_text()
+    assert f"## Deviations\n\n- Item 002 repaired {FLAKY_TEST} in apply attempt 2\n" in report
+    _only_reads(agent, fake_openspec)
+
+
+def test_amendment_of_a_blocked_item_continues_it_to_completion(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent, base = _committing_agent(initialized_repo, fake_openspec, tmp_path, items=2)
+    agent.outside_file = "src/app/signals.py"
+    agent.script[("002", "verify", 1)] = "fail-outside"
+    assert agent.start().returncode == 0
+
+    blocked = agent.drive()
+
+    assert blocked.next["disposition"] == "blocked", blocked
+    assert blocked.next["code"] == "repair.outside_policy"
+    assert agent.release().returncode == 0
+    assert agent.commits == ITEM_MESSAGES[:1]
+    plan = initialized_repo / PLAN
+    before = plan.read_bytes()
+
+    # The developer approved the proposed text; the agent writes exactly it and approves.
+    amendment = "Also install the signal handler of src/app/signals.py before the slow imports."
+    approved = agent.amend("002", amendment, "The repair lies outside the repair policy")
+
+    assert approved.returncode == 0, approved.stderr
+    assert approved.json()["approval"]["amendedItems"] == ["002"]
+    metadata = json.loads((plan.parent / "metadata.json").read_text())
+    last_revision = metadata["proposalRevisions"][-1]
+    assert (last_revision["revision"], last_revision["digest"]) == (
+        2,
+        approved.json()["approval"]["digest"],
+    )
+    assert plan.read_bytes() == before.replace(b"- Revision: 1", b"- Revision: 2").replace(
+        b"Implement step 2.\n```", f"Implement step 2.\n{amendment}\n```".encode()
+    )
+    agent = agent.new_session()
+    result = agent.start()
+    assert result.returncode == 0, result.stderr
+    # The item's work is uncommitted beside the plan, so the start names no commit of its own:
+    # the amended plan goes into the item's commit.
+    assert result.json()["commit"] is None
+
+    last = agent.drive()
+
+    assert last.next["disposition"] == "completed", last
+    assert _stages_of(agent, "002") == ["propose", "apply", "verify", "archive"]
+    announced = [ITEM_MESSAGES[0], ITEM_MESSAGES[1], FINAL_MESSAGE]
+    assert agent.commits == announced
+    assert _messages_since(initialized_repo, base) == announced
+    item_commit = _commits_since(initialized_repo, base)[1]
+    assert PLAN in _files_of(initialized_repo, item_commit)
+    assert "- Revision: 2" in git(initialized_repo, "show", f"{item_commit}:{PLAN}")
+    approvals = plan_state(initialized_repo)["approvals"]
+    assert [approval["amendedItems"] for approval in approvals] == [[], ["002"]]
+    assert approvals[-1]["note"] == "The repair lies outside the repair policy"
+    report = (initialized_repo / "sinsekvo" / "plans" / "demo" / "report.md").read_text()
+    assert "- Revision 2 amended 002: The repair lies outside the repair policy\n" in report
+    _only_reads(agent, fake_openspec)
+
+
+def test_plan_upgraded_in_the_middle_continues_to_completion(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _agent(initialized_repo, fake_openspec, tmp_path, chained_items(2))
+    agent.evidence_version = 1
+    assert agent.start().returncode == 0
+    complete_through(agent, "001")
+    agent.open("002", "apply")
+    agent.end_session()
+    first = plan_state(initialized_repo)["items"]["001"]["attempts"]
+
+    def to_version_1(state: PlanState) -> None:
+        state.schema_version = 1
+
+    edit_state(initialized_repo, "demo", to_version_1)
+    stored = plan_state(initialized_repo)
+    assert stored["schemaVersion"] == 1
+    assert "applyRoundStart" not in stored["items"]["002"]
+
+    upgraded = agent.new_session()
+    upgraded.evidence_version = 2
+    assert upgraded.start().returncode == 0
+    last = upgraded.drive()
+
+    assert last.next["disposition"] == "completed", last
+    state = plan_state(initialized_repo)
+    assert state["schemaVersion"] == 3
+    assert state["items"]["001"]["attempts"] == first
+    apply = [a for a in state["items"]["002"]["attempts"] if a["stage"] == "apply"]
+    assert [(attempt["number"], attempt["result"]) for attempt in apply] == [(1, "passed")]
+    # The new session continues the list of commits the earlier one began.
+    assert upgraded.commits == [*ITEM_MESSAGES[:2], FINAL_MESSAGE]
+    _only_reads(upgraded, fake_openspec)

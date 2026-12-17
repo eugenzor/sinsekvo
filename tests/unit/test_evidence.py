@@ -16,7 +16,15 @@ from sinsekvo.verification.evidence import (
     parse_evidence,
     require_match,
 )
-from tests.fixtures.evidence import check_run, criteria_met, evidence_document, write_evidence
+from tests.fixtures.evidence import (
+    adaptive_repair,
+    check_run,
+    criteria_met,
+    evidence_document,
+    outside_finding,
+    version_1_document,
+    write_evidence,
+)
 from tests.fixtures.runtime import runtime_paths
 
 FINGERPRINT = {"version": 1, "source": "sha256:" + "b" * 64, "change": None, "specs": {}}
@@ -141,7 +149,7 @@ def test_unknown_member_is_named(paths: RuntimePaths) -> None:
 @pytest.mark.parametrize(
     ("change", "fragment"),
     [
-        ({"schemaVersion": 2}, "schemaVersion"),
+        ({"schemaVersion": 3}, "schemaVersion"),
         ({"kind": "notes"}, "kind"),
         ({"summary": "  "}, "summary"),
         ({"recordedAt": "today"}, "recordedAt"),
@@ -311,8 +319,8 @@ def test_parse_evidence_accepts_each_kind(stage: str, kind: str) -> None:
 @pytest.mark.parametrize(
     ("change", "fragment"),
     [
-        ({"schemaVersion": 2}, "schemaVersion must be 1"),
-        ({"schemaVersion": "1"}, "schemaVersion must be 1"),
+        ({"schemaVersion": 3}, "schemaVersion must be 1 or 2"),
+        ({"schemaVersion": "1"}, "schemaVersion must be 1 or 2"),
         ({"kind": "deployment"}, "kind 'deployment' is not one of"),
         ({"kind": None}, "kind None is not one of"),
     ],
@@ -343,3 +351,141 @@ def test_parse_evidence_rejects_what_is_not_one_object() -> None:
         with pytest.raises(InvalidInputError) as caught:
             parse_evidence(raw, "example")
         assert caught.value.code == "evidence.invalid"
+
+
+def _parse(document: dict[str, Any]) -> Any:
+    return parse_evidence(json.dumps(document).encode(), "example")
+
+
+def _refused(document: dict[str, Any]) -> InvalidInputError:
+    with pytest.raises(InvalidInputError) as caught:
+        _parse(document)
+    assert caught.value.code == "evidence.invalid"
+    return caught.value
+
+
+def _implementation(**members: Any) -> dict[str, Any]:
+    return evidence_document(plan_id="demo", item_id="001", stage="apply", attempt=1, **members)
+
+
+@pytest.mark.parametrize("stage", ["explore", "propose", "apply", "verify", "archive"])
+def test_version_1_file_of_each_kind_is_accepted(stage: str) -> None:
+    document = version_1_document(plan_id="demo", item_id="001", stage=stage, attempt=1)
+    if stage == "verify":
+        document.update(
+            checks=[check_run(["uv", "run", "pytest"])],
+            criteria=criteria_met(["The item is done."]),
+            fingerprint=FINGERPRINT,
+        )
+
+    parsed = _parse(document)
+
+    assert parsed.schema_version == 1
+    assert all(not finding.outside for finding in parsed.findings)
+
+
+def test_version_1_implementation_lists_no_repair() -> None:
+    parsed = _parse(version_1_document(plan_id="demo", item_id="001", stage="apply", attempt=1))
+
+    assert parsed.repaired_files() == []
+
+
+def test_outside_finding_with_a_file_is_accepted() -> None:
+    parsed = _parse(
+        _verification(
+            outcome="failed", findings=[outside_finding("tests/agent_evals/stub_agent.py")]
+        )
+    )
+
+    assert parsed.outside_files() == ["tests/agent_evals/stub_agent.py"]
+
+
+def test_absent_origin_means_item() -> None:
+    parsed = _parse(
+        _verification(outcome="failed", findings=[{"severity": "major", "message": "Broken."}])
+    )
+
+    assert parsed.findings[0].origin is None
+    assert parsed.outside_files() == []
+
+
+def test_outside_finding_without_a_file_is_refused() -> None:
+    finding = {"severity": "major", "message": "Flaky.", "origin": "outside"}
+
+    error = _refused(_verification(outcome="failed", findings=[finding]))
+
+    assert "file" in error.message
+
+
+def test_unknown_origin_is_refused() -> None:
+    finding = {"severity": "major", "message": "Flaky.", "file": "a.py", "origin": "elsewhere"}
+
+    assert "origin" in _refused(_verification(outcome="failed", findings=[finding])).message
+
+
+def test_origin_in_a_version_1_file_is_refused() -> None:
+    document = version_1_document(
+        plan_id="demo",
+        item_id="001",
+        stage="apply",
+        attempt=1,
+        findings=[{"severity": "info", "message": "Fine.", "origin": "item"}],
+    )
+
+    assert "findings.0.origin" in _refused(document).message
+
+
+def test_adaptive_repairs_in_a_version_1_file_are_refused() -> None:
+    document = version_1_document(
+        plan_id="demo", item_id="001", stage="apply", attempt=1, adaptiveRepairs=[]
+    )
+
+    assert "adaptiveRepairs" in _refused(document).message
+
+
+def test_repair_listed_in_version_2_implementation_evidence() -> None:
+    parsed = _parse(
+        _implementation(adaptiveRepairs=[adaptive_repair("tests/agent_evals/stub_agent.py")])
+    )
+
+    assert parsed.repaired_files() == ["tests/agent_evals/stub_agent.py"]
+
+
+def test_empty_repair_list_is_accepted() -> None:
+    assert _parse(_implementation()).repaired_files() == []
+
+
+@pytest.mark.parametrize("value", ["missing", None, "tests/x.py"])
+def test_version_2_implementation_needs_its_repair_list(value: object) -> None:
+    document = _implementation()
+    if value == "missing":
+        del document["adaptiveRepairs"]
+    else:
+        document["adaptiveRepairs"] = value
+
+    assert "adaptiveRepairs" in _refused(document).message
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "../outside/test.py", "tests/../../x.py", ""])
+def test_repaired_path_outside_the_repository_is_refused(path: str) -> None:
+    _refused(_implementation(adaptiveRepairs=[adaptive_repair(path)]))
+
+
+def test_repaired_file_without_a_reason_is_refused() -> None:
+    error = _refused(_implementation(adaptiveRepairs=[{"file": "tests/x.py", "reason": " "}]))
+
+    assert "reason" in error.message
+
+
+def test_repaired_file_listed_twice_is_refused() -> None:
+    twice = [adaptive_repair("tests/x.py"), adaptive_repair("tests/x.py", "Again.")]
+
+    assert "tests/x.py" in _refused(_implementation(adaptiveRepairs=twice)).message
+
+
+@pytest.mark.parametrize("stage", ["explore", "propose", "verify", "archive"])
+def test_adaptive_repairs_of_another_kind_are_an_unknown_member(stage: str) -> None:
+    document = _verification() if stage == "verify" else _document(stage)
+    document["adaptiveRepairs"] = []
+
+    assert "adaptiveRepairs: unknown member" in _refused(document).message

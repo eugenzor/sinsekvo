@@ -446,6 +446,59 @@ def check_provenance(state: Mapping[str, Any]) -> CheckResult:
     return _result(name, problems, facts)
 
 
+def _recorded_counts(usage: Mapping[str, Any]) -> dict[str, tuple[int, int, int, int]]:
+    return {
+        str(model["model"]): (
+            int(model["inputTokens"]),
+            int(model["outputTokens"]),
+            int(model["cacheWriteTokens"]),
+            int(model["cacheReadTokens"]),
+        )
+        for model in usage.get("models", ())
+    }
+
+
+def check_usage(state: Mapping[str, Any], summaries: Sequence[StreamSummary]) -> CheckResult:
+    """The usage recorded on each attempt equals what the stream shows for its delegations."""
+    name = "usage: each attempt records the tokens its delegations used"
+    delegations = {
+        delegation.agent_id: delegation
+        for summary in summaries
+        for delegation in summary.delegations
+        if delegation.agent_id is not None
+    }
+    problems = []
+    facts = []
+    counted = 0
+    for attempt in attempts_of(state):
+        label = f"{attempt['target']} {attempt['stage']} #{attempt['number']}"
+        usage = attempt.get("usage")
+        if not usage:
+            facts.append(f"{label}: no usage recorded")
+            continue
+        counted += 1
+        streamed: dict[str, list[int]] = {}
+        for worker in usage.get("workerIds", ()):
+            delegation = delegations.get(worker)
+            if delegation is None:
+                problems.append(f"{label} names worker `{worker}`, which no delegation returned")
+                continue
+            for model, counts in delegation.usage().items():
+                sums = streamed.setdefault(model, [0, 0, 0, 0])
+                for index, count in enumerate(counts):
+                    sums[index] += count
+        stream = {model: (s[0], s[1], s[2], s[3]) for model, s in streamed.items()}
+        recorded = _recorded_counts(usage)
+        if recorded != stream:
+            problems.append(f"{label} records {recorded}, its delegations streamed {stream}")
+        else:
+            total = sum(sum(counts) for counts in recorded.values())
+            facts.append(f"{label}: {total} tokens, equal to the stream")
+    if not counted:
+        problems.append("no attempt records a usage")
+    return _result(name, problems, facts)
+
+
 def check_delegations(summaries: Sequence[StreamSummary], plan_id: str) -> CheckResult:
     """Stages ran only in the workers, on the models the host reports for them."""
     name = "routing: every stage ran in its worker on the model the host reports"

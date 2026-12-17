@@ -210,8 +210,11 @@ def test_changelog_entry_is_the_package_version() -> None:
     text = CHANGELOG.read_text(encoding="utf-8")
 
     assert changelog_problems(text, sinsekvo.__version__) == []
-    assert changelog_problems(text, "0.2.0") == [
-        "the newest entry '[0.1.0] - Unreleased' is not version 0.2.0"
+    assert changelog_problems(text, "0.3.0") == [
+        "the newest entry '[0.2.0] - Unreleased' is not version 0.3.0"
+    ]
+    assert changelog_problems(text.replace("**Recovery.**", "**Repair.**"), "0.2.0") == [
+        "the first entry does not cover Recovery"
     ]
 
 

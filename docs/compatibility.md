@@ -1,6 +1,6 @@
 # Compatibility
 
-What Sinsekvo 0.1.0 runs on and what each claim rests on. `tests/unit/test_documentation.py` checks
+What Sinsekvo 0.2.0 runs on and what each claim rests on. `tests/unit/test_documentation.py` checks
 the versions, releases and operating systems of this document against the package's compatibility
 data, its classifiers, the CI matrix and the stored real-session record.
 

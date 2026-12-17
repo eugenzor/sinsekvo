@@ -26,9 +26,14 @@ execution:
   allow_dirty_worktree: false
   archive_plan_automatically: false
   auto_commit: true
+  adaptive_repair:
+    paths: ["tests/**", "test/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"]
+    max_per_plan: 5
 verification:
   model: fable
   effort: high
   # Define project-specific executable and argument arrays after initialization.
   item_checks: []
   final_checks: []
+# Rates per model in US dollars per million tokens: input, output, cache_write, cache_read.
+pricing: {}

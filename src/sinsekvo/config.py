@@ -5,7 +5,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 import yaml
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
@@ -34,6 +34,15 @@ def _check_model(value: str) -> str:
     return value
 
 
+def is_model_id(value: str) -> bool:
+    """Whether ``value`` is a model identifier the configuration would accept."""
+    try:
+        _check_model(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _check_non_empty(value: str) -> str:
     if not value.strip() or "\0" in value:
         raise ValueError("value must not be empty")
@@ -57,10 +66,25 @@ def _check_commands(value: list[list[str]]) -> list[list[str]]:
     return value
 
 
+def _check_repair_patterns(value: list[str]) -> list[str]:
+    """Relative path patterns with ``/`` as the separator; ``..`` and ``\\`` are refused."""
+    for pattern in value:
+        if not pattern or pattern.strip() != pattern or "\0" in pattern:
+            raise ValueError("each pattern must be a non-empty path pattern")
+        if "\\" in pattern:
+            raise ValueError(f"pattern {pattern!r} must use `/` as its separator")
+        if pattern.startswith("/"):
+            raise ValueError(f"pattern {pattern!r} must be relative to the repository root")
+        if any(segment in ("", "..") for segment in pattern.split("/")):
+            raise ValueError(f"pattern {pattern!r} must not have an empty or `..` segment")
+    return value
+
+
 ModelId = Annotated[str, AfterValidator(_check_model)]
 NonEmptyText = Annotated[str, AfterValidator(_check_non_empty)]
 RelativePath = Annotated[str, AfterValidator(_check_relative_path)]
 CheckCommands = Annotated[list[list[str]], AfterValidator(_check_commands)]
+RepairPatterns = Annotated[list[str], AfterValidator(_check_repair_patterns)]
 
 
 class _Settings(BaseModel):
@@ -94,12 +118,20 @@ class AgentSettings(_Settings):
     delegation: Literal["native-subagent"]
 
 
+class AdaptiveRepairSettings(_Settings):
+    """Which files outside an item may be repaired, and how many repairs a plan may have."""
+
+    paths: RepairPatterns
+    max_per_plan: int = Field(ge=1)
+
+
 class ExecutionSettings(_Settings):
     max_attempts_per_stage: int = Field(ge=1)
     stop_on_failure: bool
     allow_dirty_worktree: bool
     archive_plan_automatically: bool
     auto_commit: bool
+    adaptive_repair: AdaptiveRepairSettings
 
 
 class VerificationSettings(_Settings):
@@ -126,6 +158,15 @@ class CodexSettings(_Settings):
     models: dict[StageName, CodexStageModel]
 
 
+class PriceRates(_Settings):
+    """The rates of one model in US dollars per million tokens, each zero or greater."""
+
+    input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
+    cache_write: float = Field(ge=0, allow_inf_nan=False)
+    cache_read: float = Field(ge=0, allow_inf_nan=False)
+
+
 class SinsekvoConfig(_Settings):
     """The fully resolved ``sinsekvo/config.yaml``."""
 
@@ -135,6 +176,8 @@ class SinsekvoConfig(_Settings):
     execution: ExecutionSettings
     verification: VerificationSettings
     codex: CodexSettings | None = None
+    # Rates per model identifier, exactly as a worker transcript names the model.
+    pricing: dict[ModelId, PriceRates] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -250,10 +293,18 @@ def _format_validation_error(error: ValidationError) -> str:
     return "; ".join(problems)
 
 
+# Settings that do not affect how a stage executes; changing them changes no provenance.
+_OUTSIDE_DIGEST: Final = frozenset({"pricing"})
+
+
 def config_digest(config: SinsekvoConfig) -> str:
-    """A digest that depends only on the resolved configuration values."""
+    """A digest that depends only on the resolved values that affect execution.
+
+    ``pricing`` is left out: rates entered during a plan must not demand an
+    acknowledgement of changed provenance at the next ``run start``.
+    """
     canonical = json.dumps(
-        config.model_dump(mode="json", by_alias=True),
+        config.model_dump(mode="json", by_alias=True, exclude=set(_OUTSIDE_DIGEST)),
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,

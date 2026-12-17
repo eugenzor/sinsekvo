@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "AdaptiveRepair": {
+      "additionalProperties": false,
+      "description": "One file outside the item that Apply repaired, and the failure it repairs.",
+      "properties": {
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "reason"
+      ],
+      "title": "AdaptiveRepair",
+      "type": "object"
+    },
     "ArchiveEvidence": {
       "additionalProperties": false,
       "properties": {
@@ -49,7 +69,10 @@
           "type": "string"
         },
         "schemaVersion": {
-          "const": 1,
+          "enum": [
+            1,
+            2
+          ],
           "title": "Schemaversion",
           "type": "integer"
         },
@@ -162,7 +185,7 @@
     },
     "EvidenceFinding": {
       "additionalProperties": false,
-      "description": "One observation of the worker; ``file`` and ``line`` are optional.",
+      "description": "One observation of the worker; ``file`` and ``line`` are optional.\n\n``origin`` (version 2) says whether the item caused what the finding\nreports; absent means ``item``, and ``outside`` names the file to repair.",
       "properties": {
         "file": {
           "anyOf": [
@@ -192,6 +215,22 @@
         "message": {
           "title": "Message",
           "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "enum": [
+                "item",
+                "outside"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Origin"
         },
         "severity": {
           "enum": [
@@ -267,7 +306,10 @@
           "type": "array"
         },
         "schemaVersion": {
-          "const": 1,
+          "enum": [
+            1,
+            2
+          ],
           "title": "Schemaversion",
           "type": "integer"
         },
@@ -355,6 +397,21 @@
     "ImplementationEvidence": {
       "additionalProperties": false,
       "properties": {
+        "adaptiveRepairs": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/AdaptiveRepair"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Adaptiverepairs"
+        },
         "attempt": {
           "minimum": 1,
           "title": "Attempt",
@@ -401,7 +458,10 @@
           "type": "string"
         },
         "schemaVersion": {
-          "const": 1,
+          "enum": [
+            1,
+            2
+          ],
           "title": "Schemaversion",
           "type": "integer"
         },
@@ -485,7 +545,10 @@
           "type": "string"
         },
         "schemaVersion": {
-          "const": 1,
+          "enum": [
+            1,
+            2
+          ],
           "title": "Schemaversion",
           "type": "integer"
         },
@@ -590,7 +653,10 @@
           "type": "string"
         },
         "schemaVersion": {
-          "const": 1,
+          "enum": [
+            1,
+            2
+          ],
           "title": "Schemaversion",
           "type": "integer"
         },

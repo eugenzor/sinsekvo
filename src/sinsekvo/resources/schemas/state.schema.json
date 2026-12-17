@@ -9,6 +9,13 @@
           "title": "Algorithm",
           "type": "string"
         },
+        "amendedItems": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Amendeditems",
+          "type": "array"
+        },
         "approvedAt": {
           "title": "Approvedat",
           "type": "string"
@@ -21,6 +28,18 @@
           "minimum": 1,
           "title": "Digestversion",
           "type": "integer"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
         },
         "planRevision": {
           "minimum": 1,
@@ -62,6 +81,13 @@
       "additionalProperties": false,
       "description": "One attempt of a stage; ``result`` is ``open`` until it is closed.",
       "properties": {
+        "adaptiveRepair": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Adaptiverepair",
+          "type": "array"
+        },
         "approvalDigest": {
           "title": "Approvaldigest",
           "type": "string"
@@ -146,6 +172,17 @@
         "startedAt": {
           "title": "Startedat",
           "type": "string"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -438,6 +475,12 @@
       "additionalProperties": false,
       "description": "The progress of one plan item.",
       "properties": {
+        "applyRoundStart": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Applyroundstart",
+          "type": "integer"
+        },
         "archivePath": {
           "anyOf": [
             {
@@ -559,6 +602,45 @@
         "definitionDigest"
       ],
       "title": "ItemState",
+      "type": "object"
+    },
+    "ModelUsage": {
+      "additionalProperties": false,
+      "description": "The tokens of the model calls of one model, summed over the attempt's workers.",
+      "properties": {
+        "cacheReadTokens": {
+          "minimum": 0,
+          "title": "Cachereadtokens",
+          "type": "integer"
+        },
+        "cacheWriteTokens": {
+          "minimum": 0,
+          "title": "Cachewritetokens",
+          "type": "integer"
+        },
+        "inputTokens": {
+          "minimum": 0,
+          "title": "Inputtokens",
+          "type": "integer"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "outputTokens": {
+          "minimum": 0,
+          "title": "Outputtokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model",
+        "inputTokens",
+        "outputTokens",
+        "cacheWriteTokens",
+        "cacheReadTokens"
+      ],
+      "title": "ModelUsage",
       "type": "object"
     },
     "Provenance": {
@@ -794,6 +876,7 @@
             "stage.passed",
             "stage.failed",
             "stage.blocked",
+            "stage.returned",
             "verification.stale",
             "item.completed",
             "plan.completed",
@@ -813,6 +896,59 @@
         "data"
       ],
       "title": "Transition",
+      "type": "object"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "description": "The token use of an attempt's workers and its price, frozen when the attempt closed.\n\n``models`` lists each model in the order of its first call; ``cost_micro_usd``\nis ``None`` when a model had no configured rates.",
+      "properties": {
+        "calls": {
+          "minimum": 1,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "costMicroUsd": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Costmicrousd"
+        },
+        "models": {
+          "items": {
+            "$ref": "#/$defs/ModelUsage"
+          },
+          "minItems": 1,
+          "title": "Models",
+          "type": "array"
+        },
+        "source": {
+          "const": "claude-code-transcript",
+          "title": "Source",
+          "type": "string"
+        },
+        "workerIds": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Workerids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "source",
+        "workerIds",
+        "calls",
+        "models",
+        "costMicroUsd"
+      ],
+      "title": "Usage",
       "type": "object"
     },
     "Verification": {
@@ -931,7 +1067,11 @@
       "type": "array"
     },
     "schemaVersion": {
-      "const": 1,
+      "enum": [
+        1,
+        2,
+        3
+      ],
       "title": "Schemaversion",
       "type": "integer"
     },

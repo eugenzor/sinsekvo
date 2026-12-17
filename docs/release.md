@@ -132,4 +132,4 @@ For the owner, in order. None of them has been performed.
 6. Check them: install the wheel into a new environment with `uv tool install` and run
    `sinsekvo --version`, `sinsekvo init` and `sinsekvo doctor` in a fresh OpenSpec repository.
 7. Upload the wheel and the sdist to PyPI.
-8. Tag the commit `v0.1.0`, push the tag and create the release on GitHub.
+8. Tag the commit `v0.2.0`, push the tag and create the release on GitHub.

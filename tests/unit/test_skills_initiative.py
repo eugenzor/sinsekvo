@@ -373,7 +373,11 @@ def test_archive_notes_the_worktree_before_it_archives(archive: InstructionFile)
 
 def test_archive_commits_the_move_only_in_a_clean_worktree(archive: InstructionFile) -> None:
     text = normalized(archive.body)
-    step = archive.body[archive.body.index("5. **Commit the move**") :]
+    step = archive.body[
+        archive.body.index("5. **Commit the move**") : archive.body.index(
+            "## Commits in this repository"
+        )
+    ]
     commands = [fence.content for fence in fences(step) if fence.info == "bash"]
 
     assert commands == ["\n".join((*COMMIT_COMMANDS, RECORDED_MESSAGE_COMMAND)) + "\n"]

@@ -421,7 +421,7 @@ def test_asset_facts(initialized_repo: Path, home_dir: Path) -> None:
     assets = _doctor(initialized_repo, home_dir).facts["assets"]
 
     assert assets["manifest"] == "sinsekvo/.installation.json"
-    assert assets["packageVersion"] == assets["installedPackageVersion"] == "0.1.0"
+    assert assets["packageVersion"] == assets["installedPackageVersion"] == "0.2.0"
     assert assets["adapters"] == ["claude-code"]
     layout = ProjectLayout(initialized_repo)
     stored = load_manifest(layout)
@@ -439,8 +439,8 @@ def test_asset_facts(initialized_repo: Path, home_dir: Path) -> None:
         "path": ".claude/skills/sinsekvo-explore/SKILL.md",
         "state": "current",
         "action": None,
-        "installedVersion": "1",
-        "bundledVersion": "1",
+        "installedVersion": "2",
+        "bundledVersion": "2",
     }
     assert assets["files"][11] == {
         "adapter": "claude-code",

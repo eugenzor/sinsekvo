@@ -408,7 +408,7 @@ def test_proposal_records_the_revision_and_digest_of_the_validated_plan(
         {
             "revision": 1,
             "digest": digest.value,
-            "digest_version": 1,
+            "digest_version": 2,
             "recorded_at": "2026-12-03T10:00:00Z",
         }
     ]

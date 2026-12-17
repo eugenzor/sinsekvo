@@ -7,7 +7,10 @@ The outcomes of an unfinished item's attempts cannot be proven; each attempt
 its ``stage.started`` event names is restored as ``interrupted``, which keeps
 attempt numbers and intent names unique and counts against no budget.
 Besides the first approval, this is the only place that builds a state from
-scratch.
+scratch, always of the current schema version. A started item records the
+definition of the approved plan and an Apply round that begins after its
+rebuilt attempts; the adaptive repairs of rebuilt attempts are not proven, so
+the plan's count restarts from them.
 """
 
 from dataclasses import dataclass, field
@@ -18,10 +21,12 @@ from pydantic import ValidationError
 
 from sinsekvo.core.clock import format_timestamp
 from sinsekvo.execution.approval import item_definition_digest, pending_item
+from sinsekvo.execution.policy import next_attempt_number
 from sinsekvo.persistence.events import Event, new_transition, read_events
 from sinsekvo.persistence.intents import IntentRecord, completion_intent_name, read_intent
 from sinsekvo.persistence.runtime import target_prefix
 from sinsekvo.persistence.state import (
+    STATE_SCHEMA_VERSION,
     Approval,
     Attempt,
     Baseline,
@@ -112,6 +117,8 @@ def _approvals(
                     algorithm="sha256",
                     digest_version=version,
                     approved_at=event.at,
+                    note=_note(event.data.get("note")),
+                    amended_items=[str(item) for item in event.data.get("amendedItems") or []],
                 )
             )
         elif event.type == "approval.invalidated":
@@ -123,6 +130,18 @@ def _approvals(
             f"the last approval in the event log is {current}, the plan is {digest}"
         )
     return approvals
+
+
+def _note(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _restarted(record: ItemState, item: PlanItem) -> ItemState:
+    """A started item rebuilt with its definition and an Apply round after its attempts."""
+    if record.attempts:
+        record.definition_digest = item_definition_digest(item)
+        record.apply_round_start = next_attempt_number(record.attempts, "apply")
+    return record
 
 
 def _runs(events: list[Event], at: str) -> tuple[list[RunRecord], Baseline | None]:
@@ -277,6 +296,7 @@ def _interrupted_attempts(proven: _Evidence, item_id: str, at: str) -> list[Atte
                     observed_effort=None,
                     config_digest=run.config_digest,
                 ),
+                usage=None,
             )
         )
     return attempts
@@ -294,12 +314,12 @@ def _items(observation: Observation, document: PlanDocument, proven: _Evidence, 
         elif not own_intents and not active and not archives and not item.checked:
             record = pending_item(item.change_id)
             record.attempts = _interrupted_attempts(proven, item.id, at)
-            proven.items[item.id] = record
+            proven.items[item.id] = _restarted(record, item)
         elif _started(observation, item) and not archives:
             record = pending_item(item.change_id)
             record.change_owned = True
             record.attempts = _interrupted_attempts(proven, item.id, at)
-            proven.items[item.id] = record
+            proven.items[item.id] = _restarted(record, item)
             proven.started.append(item.id)
         else:
             raise ReconstructionRefusedError(
@@ -383,7 +403,7 @@ def reconstruct(observation: Observation, at: datetime) -> PlanState:
         },
     )
     return PlanState(
-        schema_version=1,
+        schema_version=STATE_SCHEMA_VERSION,
         plan_id=observation.plan_id,
         state_revision=last.state_revision + 1,
         last_transition=transition,

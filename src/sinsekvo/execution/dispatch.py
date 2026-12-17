@@ -19,6 +19,7 @@ from sinsekvo.execution.plan_access import (
     validate_with_state,
 )
 from sinsekvo.execution.policy import next_attempt_number, open_attempt
+from sinsekvo.execution.repair_policy import recorded_repairs, repairs_left
 from sinsekvo.persistence.lock import LOCK_NOT_OWNER, require_run_lock
 from sinsekvo.persistence.runtime import RuntimePaths
 from sinsekvo.persistence.state import (
@@ -257,6 +258,44 @@ def _failed_verification(record: ItemState) -> str | None:
     return last.evidence.path
 
 
+def _adaptive_repair(workspace: Workspace, state: PlanState, item_id: str) -> dict[str, Any]:
+    """The repair policy the workers of an item follow, and the item's recorded repairs."""
+    settings = workspace.loaded.config.execution.adaptive_repair
+    return {
+        "paths": list(settings.paths),
+        "remaining": repairs_left(state, settings),
+        "recorded": [
+            {"attempt": repair.attempt, "files": list(repair.files)}
+            for repair in recorded_repairs(state, item_id)
+        ],
+    }
+
+
+def is_amended(state: PlanState, item_id: str) -> bool:
+    """Named as amended by an approval recorded after the item's last passed Propose.
+
+    The anchor is the last recorded approval whose digest is the one the last
+    passed Propose attempt ran under; every approval behind it counts, so a
+    later approval that changes other items does not end the amendment. Without
+    such an approval every recorded approval counts. An item amended before its
+    first Propose passed has no change to bring in line and is never amended.
+    """
+    proposed = [
+        attempt.approval_digest
+        for attempt in state.items[item_id].attempts
+        if attempt.stage == "propose" and attempt.result == "passed"
+    ]
+    if not proposed:
+        return False
+    anchor = proposed[-1]
+    later = state.approvals
+    for index in range(len(state.approvals) - 1, -1, -1):
+        if state.approvals[index].digest == anchor:
+            later = state.approvals[index + 1 :]
+            break
+    return any(item_id in approval.amended_items for approval in later)
+
+
 def stage_context(
     workspace: Workspace, plan_id: str, item_id: str | None, *, final: bool
 ) -> dict[str, Any]:
@@ -332,4 +371,8 @@ def stage_context(
         "reportPath": (
             workspace.layout.relative(plan_directory / REPORT_FILE) if item is None else None
         ),
+        "adaptiveRepair": (
+            None if target_id is None else _adaptive_repair(workspace, state, target_id)
+        ),
+        "amended": target_id is not None and is_amended(state, target_id),
     }

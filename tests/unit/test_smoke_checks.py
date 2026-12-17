@@ -12,6 +12,7 @@ from tests.fixtures.sessions import (
     PLAN_ID,
     RUN_2,
     TOKEN,
+    agent_id,
     apply_stream,
     assistant_line,
     attempt,
@@ -26,7 +27,7 @@ from tests.fixtures.sessions import (
     init_line,
 )
 from tests.smoke import checks
-from tests.smoke.checks import Commit
+from tests.smoke.checks import DEFAULT_ROUTING, STAGES, Commit
 from tests.smoke.stream import StreamSummary, summarize
 
 VALIDATION: dict[str, Any] = {
@@ -807,3 +808,77 @@ def test_worktree_must_be_clean_after_completion_and_after_the_archive() -> None
     result = _commit_check(conforming_commits(), COMMIT_MESSAGES, ["?? shelf/report.py"])
 
     assert result.problems == ("the worktree is not clean: ['?? shelf/report.py']",)
+
+
+# Usage
+
+
+CALL = (1_000, 200, 3_000, 40_000)
+
+
+def _usage_session() -> tuple[dict[str, Any], StreamSummary]:
+    """A session whose five delegations each made two calls of :data:`CALL`, and its state."""
+    lines = [init_line()]
+    for number, stage in enumerate(STAGES):
+        lines += delegation_lines(stage, number, usage=CALL)
+    state = conforming_state()
+    for number, recorded in enumerate(state["items"]["001"]["attempts"]):
+        model = MODELS[DEFAULT_ROUTING[recorded["stage"]][0]]
+        recorded["usage"] = {
+            "source": "claude-code-transcript",
+            "workerIds": [agent_id(number)],
+            "calls": 2,
+            "models": [
+                {
+                    "model": model,
+                    "inputTokens": 2 * CALL[0],
+                    "outputTokens": 2 * CALL[1],
+                    "cacheWriteTokens": 2 * CALL[2],
+                    "cacheReadTokens": 2 * CALL[3],
+                }
+            ],
+            "costMicroUsd": None,
+        }
+    return state, _summary(lines)
+
+
+def test_usage_equal_to_the_stream() -> None:
+    state, summary = _usage_session()
+
+    result = checks.check_usage(state, [summary])
+
+    assert result.passed, result.problems
+    assert "item 001 explore #1: 88400 tokens, equal to the stream" in result.facts
+    assert "item 002 explore #1: no usage recorded" in result.facts
+
+
+def test_a_call_repeated_on_several_lines_is_counted_once() -> None:
+    state, _ = _usage_session()
+    lines = [init_line()]
+    for number, stage in enumerate(STAGES):
+        delegated = delegation_lines(stage, number, usage=CALL)
+        lines += [*delegated[:2], delegated[1], *delegated[2:]]
+
+    assert checks.check_usage(state, [_summary(lines)]).passed
+
+
+def test_usage_that_differs_from_the_stream_is_named() -> None:
+    state, summary = _usage_session()
+    state["items"]["001"]["attempts"][2]["usage"]["models"][0]["outputTokens"] += 1
+
+    problems = checks.check_usage(state, [summary]).problems
+
+    assert len(problems) == 1
+    assert problems[0].startswith("item 001 apply #1 records ")
+
+
+def test_unknown_worker_and_missing_usage_are_named() -> None:
+    state, summary = _usage_session()
+    state["items"]["001"]["attempts"][0]["usage"]["workerIds"] = ["invented"]
+
+    problems = _problems(checks.check_usage(state, [summary]))
+    assert "item 001 explore #1 names worker `invented`, which no delegation returned" in problems
+
+    assert checks.check_usage(conforming_state(), [summary]).problems == (
+        "no attempt records a usage",
+    )

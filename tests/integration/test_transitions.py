@@ -9,7 +9,7 @@ import pytest
 
 from tests.fixtures.agent import SimulatedAgent, configure, plan_state, prepare
 from tests.fixtures.cli import CliResult, run_cli
-from tests.fixtures.engine import events_of
+from tests.fixtures.engine import commit_all, events_of
 from tests.fixtures.evidence import evidence_document, write_evidence
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plan_edits import APPROVED_CONTENT_EDITS, edit_approved_content
@@ -286,7 +286,7 @@ def test_retry_within_the_budget_then_exhaustion(agent: SimulatedAgent) -> None:
     item = state["items"]["001"]
     assert (state["status"], item["status"], item["stage"]) == ("blocked", "blocked", "apply")
     assert item["blocker"]["code"] == "attempts.exhausted"
-    assert "2 attempt(s)" in item["blocker"]["message"]
+    assert item["blocker"]["message"].startswith("`apply` used 2 of 2 attempts")
     blocked = agent.next()
     assert (blocked["disposition"], blocked["code"]) == ("blocked", "attempts.exhausted")
     assert b"- [x]" not in (agent.repo / "sinsekvo" / "plans" / "demo" / "plan.md").read_bytes()
@@ -647,10 +647,14 @@ def test_verification_under_an_earlier_approval_is_stale(agent: SimulatedAgent) 
     plan = agent.repo / "sinsekvo" / "plans" / "demo" / "plan.md"
     plan.write_bytes(
         plan.read_bytes().replace(
-            b"- The item is done.\n", b"- The item is done.\n- A new criterion.\n", 1
+            b"- The demonstration works.\n",
+            b"- The demonstration works.\n- A new criterion.\n",
+            1,
         )
     )
-    assert agent.approve().returncode == 0
+    approved = agent.approve()
+    assert approved.returncode == 0
+    assert approved.json()["approval"]["amendedItems"] == []
     assert agent.start().returncode == 0
 
     result = agent.transition("001", "archive", "started", revision=_revision(agent))
@@ -658,7 +662,10 @@ def test_verification_under_an_earlier_approval_is_stale(agent: SimulatedAgent) 
     _unchanged(agent, result, "verification.stale", 3)
     assert "earlier approval" in result.stderr
     assert agent.next()["stage"] == "verify"
-    assert agent.context("001")["criteria"] == ["The item is done.", "A new criterion."]
+    assert agent.context("001")["initiative"]["criteria"] == [
+        "The demonstration works.",
+        "A new criterion.",
+    ]
 
 
 def test_started_takes_no_evidence(agent: SimulatedAgent) -> None:
@@ -671,3 +678,183 @@ def test_started_takes_no_evidence(agent: SimulatedAgent) -> None:
 
     _unchanged(agent, result, "transition.invalid", 2)
     assert runtime_snapshot(agent.repo) == before
+
+
+# Apply rounds
+
+
+def test_a_failed_verification_opens_a_new_apply_round(agent: SimulatedAgent) -> None:
+    """Issue 1: Apply fails, Apply passes, Verify fails, two attempts allowed."""
+    agent.script[("001", "apply", 1)] = "fail"
+    agent.script[("001", "verify", 1)] = "fail"
+    agent.script[("001", "apply", 3)] = "fail"
+    agent.script[("001", "apply", 4)] = "fail"
+    agent.advance_to("001", "verify")
+    agent.step()
+
+    item = plan_state(agent.repo)["items"]["001"]
+    assert (item["status"], item["stage"], item["applyRoundStart"]) == ("running", "apply", 3)
+    offered = agent.next()
+    assert (offered["stage"], offered["attempt"]) == ("apply", 3)
+
+    agent.step()
+    assert agent.next()["attempt"] == 4
+    agent.step()
+
+    blocked = agent.next()
+    assert (blocked["disposition"], blocked["stage"], blocked["code"]) == (
+        "blocked",
+        "apply",
+        "attempts.exhausted",
+    )
+    assert blocked["message"].startswith("`apply` used 2 of 2 attempts under the current approval")
+    applies = [a["number"] for a in plan_state(agent.repo)["items"]["001"]["attempts"]]
+    assert applies.count(5) == 0
+
+
+def test_retry_and_interruption_stay_in_one_round(agent: SimulatedAgent) -> None:
+    agent.script[("001", "apply", 1)] = "fail"
+    agent.advance_to("001", "apply")
+    agent.step()
+
+    item = plan_state(agent.repo)["items"]["001"]
+    assert item["applyRoundStart"] == 1
+    assert agent.next()["attempt"] == 2
+
+
+def test_exhausted_verify_budget_is_named_with_its_counts(agent: SimulatedAgent) -> None:
+    agent.script[("001", "verify", 1)] = "fail"
+    agent.script[("001", "verify", 2)] = "fail"
+
+    last = agent.drive()
+
+    message = last.next["message"]
+    assert message.startswith("`verify` used 2 of 2 attempts under the current approval")
+    assert "[stage.failed] The verify stage failed." in message
+    status = run_cli("status", "demo", "--json", cwd=agent.repo).json()
+    assert status["blockers"][0]["message"] == message
+
+
+def test_definition_is_recorded_at_the_first_attempt(agent: SimulatedAgent) -> None:
+    assert plan_state(agent.repo)["items"]["001"]["definitionDigest"] is None
+
+    agent.transition("001", "explore", "started", revision=_revision(agent))
+
+    recorded = plan_state(agent.repo)["items"]["001"]["definitionDigest"]
+    assert recorded is not None
+    agent.drive()
+    assert plan_state(agent.repo)["items"]["001"]["definitionDigest"] == recorded
+
+
+# Adaptive repair at the transitions
+
+
+def _agent_with(repo: Path, fake: FakeOpenSpec, **repair: Any) -> SimulatedAgent:
+    """An agent whose run starts under the given adaptive repair settings."""
+    configured = prepare(repo, fake, start=False)
+    configure(repo, execution={"adaptive_repair": repair})
+    commit_all(repo)
+    started = configured.start()
+    assert started.returncode == 0, started.stderr
+    return configured
+
+
+def _fail_verify_outside(agent: SimulatedAgent, path: str) -> dict[str, Any]:
+    agent.outside_file = path
+    agent.script[("001", "verify", 1)] = "fail-outside"
+    agent.advance_to("001", "verify")
+    step = agent.step()
+    assert step.closed is not None and step.closed.returncode == 0, step.closed
+    item = plan_state(agent.repo)["items"]["001"]
+    assert isinstance(item, dict)
+    return item
+
+
+def test_flaky_test_of_an_earlier_item_returns_to_apply(agent: SimulatedAgent) -> None:
+    item = _fail_verify_outside(agent, "tests/agent_evals/stub_agent.py")
+
+    assert (item["status"], item["stage"]) == ("running", "apply")
+    context = agent.context("001")
+    assert context["failedVerification"].endswith("item-001-verify-1.json")
+
+
+def test_outside_file_beyond_the_patterns_blocks(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _agent_with(initialized_repo, fake_openspec, paths=["tests/**"])
+    item = _fail_verify_outside(agent, "src/app/signals.py")
+
+    state = plan_state(agent.repo)
+    assert (state["status"], item["status"], item["stage"]) == ("blocked", "blocked", "verify")
+    assert item["blocker"]["code"] == "repair.outside_policy"
+    assert "src/app/signals.py" in item["blocker"]["message"]
+    assert item["attempts"][-1]["result"] == "failed"
+
+
+def test_repair_limit_reached_blocks(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = _agent_with(initialized_repo, fake_openspec, max_per_plan=1)
+    agent.script[("002", "verify", 1)] = "fail-outside"
+    agent.script[("002", "apply", 2)] = "repair"
+    agent.script[("003", "verify", 1)] = "fail-outside"
+    agent.advance_to("003", "verify")
+    agent.step()
+
+    item = plan_state(agent.repo)["items"]["003"]
+    assert (item["status"], item["stage"]) == ("blocked", "verify")
+    assert item["blocker"]["code"] == "repair.limit_reached"
+
+
+def test_findings_of_the_item_consult_no_policy(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _agent_with(initialized_repo, fake_openspec, paths=[], max_per_plan=1)
+    agent.script[("001", "verify", 1)] = "fail"
+    agent.advance_to("001", "verify")
+    agent.step()
+
+    item = plan_state(agent.repo)["items"]["001"]
+    assert (item["status"], item["stage"]) == ("running", "apply")
+
+
+def test_apply_records_an_admitted_repair(agent: SimulatedAgent) -> None:
+    _fail_verify_outside(agent, "tests/agent_evals/stub_agent.py")
+    agent.script[("001", "apply", 2)] = "repair"
+
+    step = agent.step()
+
+    assert step.closed is not None
+    assert step.closed.returncode == 0, step.closed.stderr
+    item = plan_state(agent.repo)["items"]["001"]
+    assert item["stage"] == "verify"
+    assert item["attempts"][-1]["adaptiveRepair"] == ["tests/agent_evals/stub_agent.py"]
+    event = events_of(agent.repo)[-1]
+    assert event["type"] == "stage.passed"
+    assert event["data"]["adaptiveRepair"] == ["tests/agent_evals/stub_agent.py"]
+    assert (agent.repo / "tests/agent_evals/stub_agent.py").is_file()
+
+
+def test_apply_reporting_a_file_outside_the_patterns_is_blocked(agent: SimulatedAgent) -> None:
+    agent.repairs[("001", 1)] = ["src/app/signals.py"]
+    agent.script[("001", "apply", 1)] = "repair"
+    agent.advance_to("001", "apply")
+
+    step = agent.step()
+
+    assert step.closed is not None
+    _unchanged(agent, step.closed, "repair.outside_policy", 3)
+    item = plan_state(agent.repo)["items"]["001"]
+    assert (item["status"], item["stage"]) == ("blocked", "apply")
+    assert (item["attempts"][-1]["result"], item["attempts"][-1]["adaptiveRepair"]) == (
+        "blocked",
+        [],
+    )
+    # The worker wrote it; the command line changed nothing in the worktree.
+    assert (agent.repo / "src/app/signals.py").read_text() == "# repaired by item 001\n"
+
+
+def test_apply_without_repairs_counts_nothing(agent: SimulatedAgent) -> None:
+    agent.advance_to("001", "verify")
+
+    apply = [a for a in plan_state(agent.repo)["items"]["001"]["attempts"] if a["stage"] == "apply"]
+    assert apply[-1]["adaptiveRepair"] == []
+    assert "adaptiveRepair" not in events_of(agent.repo)[-1]["data"]

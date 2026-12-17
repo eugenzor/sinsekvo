@@ -24,11 +24,16 @@ from sinsekvo.execution.bookkeeping import (
     end_interrupted_run,
     return_to_verify,
 )
-from sinsekvo.execution.completion import record_plan_completion, tick_checkbox
+from sinsekvo.execution.completion import (
+    completed_section,
+    record_plan_completion,
+    tick_checkbox,
+)
 from sinsekvo.execution.plan_access import Workspace
 from sinsekvo.execution.policy import open_attempt
 from sinsekvo.persistence.lock import LockRecord
 from sinsekvo.persistence.state import EvidenceRef, PlanState, load_for_update, persist
+from sinsekvo.plans.completion import write_stages
 from sinsekvo.plans.models import PlanDocument
 from sinsekvo.reconcile import findings as codes
 from sinsekvo.reconcile.acceptance import pending_acceptance
@@ -149,6 +154,12 @@ class _Repairer:
             if finding.code == codes.CHECKBOX_MISSING:
                 tick_checkbox(self.workspace, observation.paths, state, item.id, self.at, self.lock)
                 return self.record(finding, f"checked the box of completed item {item.id}")
+            if finding.code == codes.STAGES_MISMATCH:
+                section = completed_section(document, state, item.id)
+                if section is None:
+                    raise RuntimeError("a reported Stages mismatch has a rendered section")
+                write_stages(document, item.id, section)
+                return self.record(finding, f"restored the Stages section of item {item.id}")
             if finding.code == codes.VERIFICATION_STALE:
                 return_to_verify(
                     observation.paths,

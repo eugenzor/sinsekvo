@@ -337,9 +337,12 @@ def test_defaulted_lists_exactly_the_omitted_leaf_keys(tmp_path: Path) -> None:
     )
 
     assert loaded.defaulted == (
+        "execution.adaptive_repair.max_per_plan",
+        "execution.adaptive_repair.paths",
         "execution.archive_plan_automatically",
         "execution.auto_commit",
         "openspec.models.apply.effort",
+        "pricing",
     )
 
 
@@ -354,3 +357,138 @@ def test_defaulted_of_the_bundled_defaults_alone() -> None:
     assert "openspec.models.apply.model" in defaulted
     assert "schema_version" in defaulted
     assert all(not key.startswith("codex") for key in defaulted)
+
+
+DEFAULT_REPAIR_PATTERNS = ["tests/**", "test/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"]
+
+
+def test_adaptive_repair_defaults() -> None:
+    repair = default_config().config.execution.adaptive_repair
+
+    assert repair.paths == DEFAULT_REPAIR_PATTERNS
+    assert repair.max_per_plan == 5
+
+
+def test_file_written_before_adaptive_repair_existed(tmp_path: Path) -> None:
+    earlier = yaml.safe_load(default_config_bytes())
+    del earlier["execution"]["adaptive_repair"]
+    text = yaml.safe_dump(earlier)
+    path = _write(tmp_path, text)
+
+    loaded = load_config(path, root=tmp_path)
+
+    assert loaded.config.execution.adaptive_repair.paths == DEFAULT_REPAIR_PATTERNS
+    assert loaded.config.execution.adaptive_repair.max_per_plan == 5
+    assert loaded.defaulted == (
+        "execution.adaptive_repair.max_per_plan",
+        "execution.adaptive_repair.paths",
+    )
+    assert loaded.digest == default_config().digest
+    assert path.read_bytes() == text.encode("utf-8")
+
+
+def test_project_patterns_replace_the_default_list(tmp_path: Path) -> None:
+    loaded = _load(
+        tmp_path,
+        "schema_version: 1\nexecution:\n  adaptive_repair:\n"
+        '    paths: ["spec/**", "features/**"]\n',
+    )
+
+    assert loaded.config.execution.adaptive_repair.paths == ["spec/**", "features/**"]
+    assert loaded.config.execution.adaptive_repair.max_per_plan == 5
+
+
+def test_empty_pattern_list_turns_adaptive_repair_off(tmp_path: Path) -> None:
+    loaded = _load(tmp_path, "schema_version: 1\nexecution:\n  adaptive_repair:\n    paths: []\n")
+
+    assert loaded.config.execution.adaptive_repair.paths == []
+
+
+@pytest.mark.parametrize(
+    "pattern", ['"../other/**"', '"/etc/**"', '""', '"tests\\\\**"', '"tests//x"', '" tests/**"']
+)
+def test_unsafe_repair_pattern_is_named(tmp_path: Path, pattern: str) -> None:
+    error = _error(
+        tmp_path, f"schema_version: 1\nexecution:\n  adaptive_repair:\n    paths: [{pattern}]\n"
+    )
+
+    assert "execution.adaptive_repair.paths" in error.message
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "2.5", '"5"', "true"])
+def test_invalid_repair_limit_is_named(tmp_path: Path, value: str) -> None:
+    error = _error(
+        tmp_path, f"schema_version: 1\nexecution:\n  adaptive_repair:\n    max_per_plan: {value}\n"
+    )
+
+    assert "execution.adaptive_repair.max_per_plan" in error.message
+
+
+_RATES = "{input: 10, output: 50, cache_write: 12.5, cache_read: 1}"
+
+
+def test_pricing_is_empty_by_default() -> None:
+    assert default_config().config.pricing == {}
+
+
+def test_pricing_entry_resolves_its_four_rates(tmp_path: Path) -> None:
+    loaded = _load(tmp_path, f"schema_version: 1\npricing:\n  claude-opus-5-5: {_RATES}\n")
+
+    rates = loaded.config.pricing["claude-opus-5-5"]
+    assert (rates.input, rates.output, rates.cache_write, rates.cache_read) == (10, 50, 12.5, 1)
+
+
+def test_file_written_before_pricing_existed(tmp_path: Path) -> None:
+    earlier = yaml.safe_load(default_config_bytes())
+    del earlier["pricing"]
+    text = yaml.safe_dump(earlier)
+    path = _write(tmp_path, text)
+
+    loaded = load_config(path, root=tmp_path)
+
+    assert loaded.config.pricing == {}
+    assert loaded.defaulted == ("pricing",)
+    assert path.read_bytes() == text.encode("utf-8")
+
+
+def test_missing_rate_is_named(tmp_path: Path) -> None:
+    error = _error(
+        tmp_path,
+        "schema_version: 1\npricing:\n  opus: {input: 1, output: 1, cache_write: 1}\n",
+    )
+
+    assert "pricing.opus.cache_read" in error.message
+
+
+@pytest.mark.parametrize("value", ["-1", "-0.5", '"10"', "true", "false", ".nan", ".inf"])
+def test_rate_that_is_not_a_non_negative_number_is_named(tmp_path: Path, value: str) -> None:
+    error = _error(
+        tmp_path,
+        "schema_version: 1\npricing:\n"
+        f"  opus: {{input: 1, output: {value}, cache_write: 1, cache_read: 1}}\n",
+    )
+
+    assert "pricing.opus.output" in error.message
+
+
+def test_unknown_rate_name_is_named(tmp_path: Path) -> None:
+    error = _error(
+        tmp_path,
+        "schema_version: 1\npricing:\n"
+        "  opus: {input: 1, output: 1, cache_write: 1, cache_read: 1, batch: 1}\n",
+    )
+
+    assert "pricing.opus.batch" in error.message
+
+
+@pytest.mark.parametrize("model", ['"two words"', '""', '"tab\\there"'])
+def test_invalid_pricing_model_identifier_is_named(tmp_path: Path, model: str) -> None:
+    error = _error(tmp_path, f"schema_version: 1\npricing:\n  {model}: {_RATES}\n")
+
+    assert "pricing." in error.message
+
+
+def test_pricing_entry_that_is_not_a_mapping_is_named(tmp_path: Path) -> None:
+    error = _error(tmp_path, "schema_version: 1\npricing:\n  opus: 10\n")
+
+    assert "pricing.opus" in error.message

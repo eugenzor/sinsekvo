@@ -25,7 +25,7 @@ def test_required_and_optional_skill_names() -> None:
         "openspec-apply-change",
         "openspec-archive-change",
     )
-    assert OPTIONAL_SKILLS == ("openspec-sync-specs",)
+    assert OPTIONAL_SKILLS == ("openspec-sync-specs", "openspec-update-change")
 
 
 def test_search_order_is_project_scope_then_user_scope(tmp_path: Path, home_dir: Path) -> None:
@@ -177,3 +177,20 @@ def test_no_verify_skill_is_looked_for(tmp_path: Path, home_dir: Path) -> None:
 
     assert not any("verify" in skill.name for skill in discovery.skills)
     assert discovery.missing_required == ()
+
+
+def test_optional_update_skill_is_reported_where_it_was_found(
+    tmp_path: Path, home_dir: Path
+) -> None:
+    _install(home_dir / ".claude" / "skills")
+
+    without = discover_workflows("claude-code", tmp_path, home_dir)
+    add_skill(home_dir / ".claude" / "skills", "openspec-update-change")
+    found = discover_workflows("claude-code", tmp_path, home_dir)
+
+    absent = next(s for s in without.skills if s.name == "openspec-update-change")
+    present = next(s for s in found.skills if s.name == "openspec-update-change")
+    assert (absent.required, absent.found, absent.scope) == (False, False, None)
+    assert (present.required, present.found, present.scope) == (False, True, "user")
+    assert present.path == home_dir / ".claude/skills/openspec-update-change/SKILL.md"
+    assert without.missing_required == ()

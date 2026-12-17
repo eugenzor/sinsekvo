@@ -15,7 +15,7 @@ from sinsekvo.diagnostics.checks import run_doctor
 from sinsekvo.errors import ExitCode
 from sinsekvo.execution.approval import approve_plan
 from sinsekvo.execution.dispatch import next_disposition, stage_context
-from sinsekvo.execution.plan_access import Workspace, recorded_ownership
+from sinsekvo.execution.plan_access import Workspace, recorded_state, version_1_approval
 from sinsekvo.execution.plan_archive import archive_command
 from sinsekvo.execution.session import (
     PreflightFailedError,
@@ -298,11 +298,13 @@ def _plan_diagnostics() -> Iterator[None]:
 def plan_validate(plan_id: PlanIdArgument, json_output: JsonOption = False) -> None:
     """Validate a plan and report its items and approval digest. Changes nothing."""
     workspace = Workspace.discover(Path.cwd())
+    state = recorded_state(workspace, plan_id)
     result = validate_plan(
         workspace.layout,
         plan_id,
         openspec_dir=workspace.openspec_dir,
-        owned_change_ids=recorded_ownership(workspace, plan_id),
+        owned_change_ids=frozenset() if state is None else state.owned_change_ids(),
+        version_1_approval=version_1_approval(state),
     )
     if json_output:
         for finding in result.diagnostics:
@@ -326,12 +328,19 @@ def plan_approve(
             help="The approval digest `plan validate` reported: sha256:<hex> or the hex digits.",
         ),
     ],
+    note: Annotated[
+        str | None,
+        typer.Option(
+            "--note",
+            help="One line, at most 500 characters, recorded with the approval: why it was given.",
+        ),
+    ] = None,
     json_output: JsonOption = False,
 ) -> None:
     """Approve the reviewed content of a plan by its digest."""
     workspace = Workspace.discover(Path.cwd())
     with _plan_diagnostics():
-        result = approve_plan(workspace, plan_id, digest, utc_now())
+        result = approve_plan(workspace, plan_id, digest, utc_now(), note)
     if json_output:
         emit_json(result.to_json())
     else:
@@ -354,12 +363,14 @@ def plan_record(
         _plan_diagnostics(),
         command_lock(workspace.layout, plan_id=plan_id, command="plan record", at=utc_now()),
     ):
+        state = recorded_state(workspace, plan_id)
         result = record_activity(
             workspace.layout,
             plan_id,
             activity.value,
             openspec_dir=workspace.openspec_dir,
-            owned_change_ids=recorded_ownership(workspace, plan_id),
+            owned_change_ids=frozenset() if state is None else state.owned_change_ids(),
+            version_1_approval=version_1_approval(state),
         )
     if json_output:
         emit_json(result.to_json())
@@ -551,6 +562,16 @@ def run_transition_command(
             "--observed-effort", help="The effort the worker actually ran with, if known."
         ),
     ] = None,
+    worker_id: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--worker-id",
+            help=(
+                "The identifier the host returned for a delegation of the closing attempt; "
+                "repeat it for each delegation. Its token use is recorded with the attempt."
+            ),
+        ),
+    ] = None,
     json_output: JsonOption = False,
 ) -> None:
     """Record a stage transition of an item or of the final stage."""
@@ -567,9 +588,10 @@ def run_transition_command(
         evidence=evidence,
         observed_model=observed_model,
         observed_effort=observed_effort,
+        worker_ids=tuple(worker_id or ()),
     )
     with _plan_diagnostics():
-        result = run_transition(workspace, request, utc_now())
+        result = run_transition(workspace, request, utc_now(), home=Path.home(), notify=diagnostic)
     if json_output:
         emit_json(result.to_json())
     else:

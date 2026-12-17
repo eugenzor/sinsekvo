@@ -9,15 +9,17 @@ import pytest
 
 from sinsekvo.execution import completion
 from sinsekvo.execution.plan_access import validate_with_state
-from sinsekvo.plans.completion import write_marker
+from sinsekvo.plans.completion import write_marker, write_marker_and_stages
 from sinsekvo.plans.models import PlanDocument
+from sinsekvo.reporting.stage_table import StageTableError
 from tests.fixtures.agent import FAILING_CHECK, SimulatedAgent, configure, plan_state, prepare
 from tests.fixtures.cli import CliResult, run_cli
 from tests.fixtures.engine import commit_all, events_of, lock_path
 from tests.fixtures.evidence import evidence_document, write_evidence
 from tests.fixtures.fake import FakeOpenSpec
-from tests.fixtures.plans import ItemSpec, chained_items
+from tests.fixtures.plans import ItemSpec, chained_items, stages_of, strip_stages
 from tests.fixtures.repos import add_archive, add_change
+from tests.fixtures.runtime import approve_as_version_1
 from tests.fixtures.snapshots import content_snapshot
 
 PLAN = "sinsekvo/plans/demo/plan.md"
@@ -148,7 +150,9 @@ def test_merge_of_the_verified_delta_completes(agent: SimulatedAgent) -> None:
     assert item["verification"]["attempt"] == 1
     assert item["definitionDigest"].startswith("sha256:")
     assert item["completedAt"] == state["lastTransition"]["at"]
-    after = _plan_bytes(agent.repo)
+    written = _plan_bytes(agent.repo)
+    assert stages_of(written, "001") is not None
+    after = strip_stages(written)
     differences = [index for index, (a, b) in enumerate(zip(before, after, strict=True)) if a != b]
     assert len(differences) == 1
     assert after[differences[0] : differences[0] + 1] == b"x"
@@ -165,7 +169,9 @@ def test_merge_of_the_verified_delta_completes(agent: SimulatedAgent) -> None:
 def test_one_marker_byte_changes_for_the_middle_item(
     initialized_repo: Path, fake_openspec: FakeOpenSpec
 ) -> None:
+    """Under an approval of digest version 1 the marker byte is all that changes."""
     agent = prepare(initialized_repo, fake_openspec)
+    approve_as_version_1(initialized_repo)
     agent.open("002", "archive")
     validation_before = run_cli("plan", "validate", "demo", "--json", cwd=initialized_repo).json()
     before = _plan_bytes(initialized_repo)
@@ -185,15 +191,29 @@ def test_one_marker_byte_changes_for_the_middle_item(
     assert items["003"]["checked"] is False
 
 
-def test_plan_edited_concurrently(agent: SimulatedAgent, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("version", [1, 2])
+def test_plan_edited_concurrently(
+    agent: SimulatedAgent, monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    """The marker write and the write with the section refuse a plan edited since validation."""
+    if version == 1:
+        approve_as_version_1(agent.repo)
     agent._archive("sv-demo-001-step")
     plan = agent.repo / PLAN
 
-    def edit_then_write(document: PlanDocument, item_id: str, *, checked: bool) -> bool:
+    def edit(document: PlanDocument) -> None:
         plan.write_bytes(plan.read_bytes() + b"\nA foreign edit.\n")
+
+    def edit_then_write(document: PlanDocument, item_id: str, *, checked: bool) -> bool:
+        edit(document)
         return write_marker(document, item_id, checked=checked)
 
+    def edit_then_write_both(document: PlanDocument, item_id: str, section: bytes) -> bool:
+        edit(document)
+        return write_marker_and_stages(document, item_id, section)
+
     monkeypatch.setattr(completion, "write_marker", edit_then_write)
+    monkeypatch.setattr(completion, "write_marker_and_stages", edit_then_write_both)
 
     result = _close_archive(agent)
 
@@ -201,6 +221,7 @@ def test_plan_edited_concurrently(agent: SimulatedAgent, monkeypatch: pytest.Mon
     assert result.json()["error"]["code"] == "plan.changed_on_disk"
     assert plan.read_bytes().endswith(b"\nA foreign edit.\n")
     assert b"- [x]" not in plan.read_bytes()
+    assert b"#### Stages" not in plan.read_bytes()
     assert plan_state(agent.repo)["items"]["001"]["status"] == "completed"
 
 
@@ -246,7 +267,7 @@ def test_plan_completed(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> 
     assert metadata["completion"] == {
         "completedAt": state["completedAt"],
         "digest": state["approval"]["digest"],
-        "digestVersion": 1,
+        "digestVersion": 2,
         "report": "report.md",
     }
     assert metadata["createdAt"] == metadata["updatedAt"] == state["completedAt"]
@@ -467,3 +488,67 @@ def test_checked_corrective_item_does_not_start(
     assert agent.start().returncode == 0
     offered = agent.next()
     assert (offered["itemId"], offered["stage"]) == ("003", "explore")
+
+
+def _one_byte_completion(agent: SimulatedAgent, item_id: str = "001") -> None:
+    """The item completes, and its marker is the only byte of ``plan.md`` that changes."""
+    before = _plan_bytes(agent.repo)
+    agent._archive(f"sv-demo-{item_id}-step")
+
+    result = _close_archive(agent, item_id)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    after = _plan_bytes(agent.repo)
+    assert len(after) == len(before)
+    changed = [index for index, (a, b) in enumerate(zip(before, after, strict=True)) if a != b]
+    assert len(changed) == 1
+    assert after[changed[0] : changed[0] + 1] == b"x"
+    assert plan_state(agent.repo)["items"][item_id]["status"] == "completed"
+    assert events_of(agent.repo)[-1]["type"] == "item.completed"
+
+
+def test_stages_section_written_with_the_marker(agent: SimulatedAgent) -> None:
+    before = _plan_bytes(agent.repo)
+    agent._archive("sv-demo-001-step")
+
+    assert _close_archive(agent).returncode == 0
+
+    after = _plan_bytes(agent.repo)
+    section = stages_of(after, "001")
+    assert section is not None
+    assert section.startswith(b"\n#### Stages\n\n| Action ")
+    for stage in (b"| explore ", b"| propose ", b"| apply ", b"| verify ", b"| archive "):
+        assert stage in section
+    stripped = strip_stages(after)
+    changed = [index for index, (a, b) in enumerate(zip(before, stripped, strict=True)) if a != b]
+    assert len(changed) == 1
+    validation = run_cli("plan", "validate", "demo", "--json", cwd=agent.repo).json()
+    assert validation["valid"] is True
+    assert validation["digest"]["value"] == plan_state(agent.repo)["approval"]["digest"]
+
+
+def test_version_1_approval_sets_only_the_marker(agent: SimulatedAgent) -> None:
+    approve_as_version_1(agent.repo)
+
+    _one_byte_completion(agent)
+
+
+def test_item_without_final_line_ending_sets_only_the_marker(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec, chained_items(1), final_newline=False)
+    assert not _plan_bytes(initialized_repo).endswith(b"\n")
+    agent.open("001", "archive")
+
+    _one_byte_completion(agent)
+
+
+def test_unrenderable_section_sets_only_the_marker(
+    agent: SimulatedAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: Any, **kwargs: Any) -> bytes:
+        raise StageTableError("no attempts to render")
+
+    monkeypatch.setattr(completion, "stages_section", fail)
+
+    _one_byte_completion(agent)

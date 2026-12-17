@@ -25,9 +25,13 @@ _VARIABLE = [
 
 
 def _normalized(value: Any) -> Any:
-    """``value`` with timestamps, dates, IDs and content digests replaced by placeholders."""
+    """``value`` with timestamps, durations, dates, IDs and content digests as placeholders."""
     if isinstance(value, dict):
-        return {key: _normalized(member) for key, member in value.items()}
+        return {
+            # A duration is the difference of two timestamps.
+            key: "<seconds>" if key == "durationSeconds" else _normalized(member)
+            for key, member in value.items()
+        }
     if isinstance(value, list):
         return [_normalized(member) for member in value]
     if isinstance(value, str):

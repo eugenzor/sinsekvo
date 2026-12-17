@@ -9,11 +9,15 @@ program, so it works while a run holds the lock.
 from dataclasses import dataclass
 from typing import Any
 
+from sinsekvo.config import AdaptiveRepairSettings
 from sinsekvo.execution.plan_access import Workspace
+from sinsekvo.execution.policy import ATTEMPTS_EXHAUSTED, NEEDS_DECISION, remedies
+from sinsekvo.execution.repair_policy import recorded_repairs
 from sinsekvo.persistence.state import FinalState, ItemState, PlanState
 from sinsekvo.reconcile.engine import ItemReport, Report, reconcile
 from sinsekvo.reconcile.findings import Finding
 from sinsekvo.reconcile.observe import observe
+from sinsekvo.reporting.stage_table import StageRow, stage_rows
 from sinsekvo.reporting.terminal import choose, printable
 
 TITLE_COLUMN = 23
@@ -38,6 +42,21 @@ class NextAction:
 
 def _dump(record: Any) -> Any:
     return None if record is None else record.model_dump(mode="json", by_alias=True)
+
+
+def _stages(target: ItemState | FinalState) -> list[dict[str, Any]]:
+    """The rows the ``Stages`` section of the target is rendered from."""
+    return [row.to_json() for row in stage_rows(target.attempts)]
+
+
+def _stage_lines(label: str, rows: tuple[StageRow, ...]) -> list[str]:
+    """One line per stage in the cell formats of the plan's table, columns aligned."""
+    cells = [row.cells() for row in rows]
+    widths = [max(len(row[column]) for row in cells) for column in range(len(cells[0]))]
+    return [
+        (f"  {label} " + "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True))).rstrip()
+        for row in cells
+    ]
 
 
 def _blockers(state: PlanState | None) -> list[dict[str, Any]]:
@@ -96,11 +115,18 @@ def next_action(report: Report, blockers: list[dict[str, Any]]) -> NextAction:
     if blockers:
         blocker = blockers[0]
         target = "the final stage" if blocker["itemId"] is None else f"item {blocker['itemId']}"
-        return NextAction(
-            blocker["code"],
+        message = (
             f"resolve the blocker of {target} at {blocker['stage']}: "
-            f"[{blocker['code']}] {blocker['message']}",
+            f"[{blocker['code']}] {blocker['message']}"
         )
+        if blocker["code"] == ATTEMPTS_EXHAUSTED or blocker["code"] in NEEDS_DECISION:
+            message = (
+                f"the blocker of {target} at {blocker['stage']} needs a decision: "
+                f"[{blocker['code']}] {blocker['message']}. To continue, "
+                + remedies({blocker["code"]})
+                + "."
+            )
+        return NextAction(blocker["code"], message)
     if report.completion_confirmed or (state is not None and state.status == "completed"):
         return NextAction("archive", f"run `sinsekvo archive {plan_id}`.")
     item = _first_open(report)
@@ -117,6 +143,7 @@ class StatusView:
     report: Report
     blockers: list[dict[str, Any]]
     action: NextAction
+    repair_settings: AdaptiveRepairSettings
 
     @property
     def title(self) -> str | None:
@@ -146,14 +173,21 @@ class StatusView:
                     "stage": record.stage,
                     "changeId": record.change_id,
                     "attempts": [_dump(attempt) for attempt in record.attempts],
+                    "stages": _stages(record),
                     "blocker": _dump(record.blocker),
                     "archivePath": record.archive_path,
                     "completedAt": record.completed_at,
                 }
                 for item_id, record in state.items.items()
             ],
-            "final": _dump(state.final),
+            "final": {**_dump(state.final), "stages": _stages(state.final)},
             "archive": _dump(state.archive),
+            "approvals": [_dump(approval) for approval in state.approvals],
+            "adaptiveRepairs": {
+                "used": len(recorded_repairs(state)),
+                "limit": self.repair_settings.max_per_plan,
+                "repairs": [repair.to_json() for repair in recorded_repairs(state)],
+            },
         }
 
     def to_json(self) -> dict[str, Any]:
@@ -243,9 +277,28 @@ class StatusView:
         lines += ["", f"Next action: {self.action.message}"]
         return [printable(line) for line in lines]
 
+    def _stages_lines(self) -> list[str]:
+        """The stages of the first item that is not completed, and of the final stage."""
+        report = self.report
+        lines: list[str] = []
+        first = next(
+            (
+                item
+                for item in report.items
+                if item.record is not None and item.record.status != "completed"
+            ),
+            None,
+        )
+        if first is not None and first.record is not None and first.record.attempts:
+            lines += _stage_lines(first.item_id, stage_rows(first.record.attempts))
+        state = report.state
+        if state is not None and state.final.attempts:
+            lines += _stage_lines("final", stage_rows(state.final.attempts))
+        return lines
+
     def _sections(self) -> list[str]:
         report = self.report
-        sections: list[tuple[str, list[str]]] = []
+        sections: list[tuple[str, list[str]]] = [("Stages:", self._stages_lines())]
         attempts = []
         for item in report.items:
             record = item.record
@@ -264,6 +317,29 @@ class StatusView:
                 + ", ".join(f"#{a.number} {a.result}" for a in state.final.attempts)
             )
         sections.append(("Attempts:", attempts))
+        if state is not None:
+            sections.append(
+                (
+                    "Amendments:",
+                    [
+                        f"  revision {approval.plan_revision} amended "
+                        + ", ".join(approval.amended_items)
+                        + ("" if approval.note is None else f": {approval.note}")
+                        for approval in state.approvals
+                        if approval.amended_items
+                    ],
+                )
+            )
+            repairs = recorded_repairs(state)
+            sections.append(
+                (
+                    f"Adaptive repairs ({len(repairs)} of {self.repair_settings.max_per_plan}):",
+                    [
+                        f"  {repair.item_id} apply #{repair.attempt}: " + ", ".join(repair.files)
+                        for repair in repairs
+                    ],
+                )
+            )
         sections.append(
             (
                 "Blockers:",
@@ -306,4 +382,5 @@ def plan_status(workspace: Workspace, plan_id: str) -> StatusView:
     """The status of ``plan_id``. Nothing is written or locked."""
     report = reconcile(observe(workspace, plan_id), "full")
     blockers = _blockers(report.state)
-    return StatusView(report, blockers, next_action(report, blockers))
+    settings = workspace.loaded.config.execution.adaptive_repair
+    return StatusView(report, blockers, next_action(report, blockers), settings)

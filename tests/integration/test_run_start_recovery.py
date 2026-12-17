@@ -25,6 +25,7 @@ from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plans import chained_items
 from tests.fixtures.processes import dead_pid, living_process
 from tests.fixtures.reconciling import archive_dirs, complete_through, plan_file, set_checkbox
+from tests.fixtures.release import SKILL_VERSIONS
 from tests.fixtures.runtime import runtime_snapshot
 
 CHANGE_1 = "sv-demo-001-step"
@@ -500,14 +501,7 @@ def test_bundle_without_skills(
 def test_packaged_skills_are_recorded(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
     prepare(initialized_repo, fake_openspec)
 
-    assert state_of(initialized_repo)["run"]["skillVersions"] == {
-        "sinsekvo-apply": "2",
-        "sinsekvo-archive": "2",
-        "sinsekvo-explore": "1",
-        "sinsekvo-propose": "1",
-        "sinsekvo-status": "1",
-        "sinsekvo-verify": "1",
-    }
+    assert state_of(initialized_repo)["run"]["skillVersions"] == SKILL_VERSIONS
 
 
 def test_skill_version_changed_between_runs(

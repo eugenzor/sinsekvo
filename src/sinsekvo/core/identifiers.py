@@ -1,11 +1,14 @@
-"""Validation of plan, item and change identifiers.
+"""Validation of plan, item, change and worker identifiers.
 
 Identifiers end up in file and directory names, so they are restricted to the
 slug form OpenSpec itself accepts for change names: lowercase letters, digits
-and single hyphens between them.
+and single hyphens between them. A worker identifier is the host's name for a
+delegation and is only ever compared with directory entry names; it is
+restricted to ASCII letters, digits, ``-`` and ``_``.
 """
 
 import re
+import string
 from enum import Enum
 
 from sinsekvo.errors import InvalidInputError
@@ -61,3 +64,29 @@ def validate_item_id(value: str) -> str:
 
 def validate_change_id(value: str) -> str:
     return validate_identifier(value, IdentifierKind.CHANGE)
+
+
+WORKER_ID_MAX_LENGTH = 128
+_WORKER_ID_CHARACTERS = frozenset(string.ascii_letters + string.digits + "-_")
+
+
+def validate_worker_id(value: str) -> str:
+    """Return ``value`` unchanged if it is a safe worker identifier.
+
+    No separator, dot or other character that could form a path is accepted.
+    """
+    if not isinstance(value, str) or not value:
+        raise InvalidInputError(
+            "worker identifier must be a non-empty string", code="identifier.invalid"
+        )
+    if len(value) > WORKER_ID_MAX_LENGTH:
+        raise InvalidInputError(
+            f"worker identifier is longer than {WORKER_ID_MAX_LENGTH} characters",
+            code="identifier.invalid",
+        )
+    if not set(value) <= _WORKER_ID_CHARACTERS:
+        raise InvalidInputError(
+            f"worker identifier {value!r} is invalid: use ASCII letters, digits, `-` and `_`",
+            code="identifier.invalid",
+        )
+    return value

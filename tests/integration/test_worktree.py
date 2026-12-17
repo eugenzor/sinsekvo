@@ -11,6 +11,8 @@ from sinsekvo.errors import IncompatibleEnvironmentError
 from sinsekvo.execution import worktree
 from sinsekvo.execution.worktree import (
     StatusEntry,
+    all_status_arguments,
+    all_uncommitted_changes,
     is_work_tree,
     listed_files,
     parse_porcelain,
@@ -180,3 +182,25 @@ def test_only_the_worktree_module_names_git_and_only_read_commands() -> None:
     }
     used = set(_string_constants(package / "execution" / "worktree.py")) & subcommands
     assert used == {"rev-parse", "status", "ls-files"}
+
+
+def test_full_status_lists_the_plan_directory(committed: Path) -> None:
+    for relative in ("sinsekvo/plans/demo/plan.md", "sinsekvo/.runtime/demo/state.json"):
+        path = committed / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n")
+
+    assert all_uncommitted_changes(committed) == [StatusEntry("??", "sinsekvo/plans/demo/plan.md")]
+
+
+def test_full_status_arguments_are_still_git_status() -> None:
+    assert all_status_arguments() == (
+        "git",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        ".",
+        ":(exclude)sinsekvo/.runtime",
+    )

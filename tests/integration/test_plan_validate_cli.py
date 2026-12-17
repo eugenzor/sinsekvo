@@ -84,7 +84,7 @@ def test_section_8_1_example_as_text(openspec_repo: Path) -> None:
         "(sv-organization-permissions-002-memberships; depends on: 001)",
     ]
     assert lines[6].startswith("  Digest:   sha256:")
-    assert lines[6].endswith(" (sha256, version 1; inputs: plan.md)")
+    assert lines[6].endswith(" (sha256, version 2; inputs: plan.md)")
     assert len(lines) == 7
 
 
@@ -127,7 +127,7 @@ def test_section_8_1_example_as_json(openspec_repo: Path) -> None:
         "diagnostics": [],
     }
     assert set(digest) == {"algorithm", "version", "value", "inputs"}
-    assert (digest["algorithm"], digest["version"], digest["inputs"]) == ("sha256", 1, ["plan.md"])
+    assert (digest["algorithm"], digest["version"], digest["inputs"]) == ("sha256", 2, ["plan.md"])
     assert digest["value"].startswith("sha256:")
     assert len(digest["value"]) == 71
     assert set(digest["value"][7:]) <= set("0123456789abcdef")
@@ -143,7 +143,7 @@ def test_text_and_json_report_the_same_digest_and_the_proposal_input(openspec_re
     assert document["digest"]["inputs"] == ["plan.md", "proposal.md"]
     assert text.stdout.splitlines()[-1] == (
         f"  Digest:   {document['digest']['value']} "
-        "(sha256, version 1; inputs: plan.md, proposal.md)"
+        "(sha256, version 2; inputs: plan.md, proposal.md)"
     )
 
 

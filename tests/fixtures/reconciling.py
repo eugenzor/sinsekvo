@@ -7,6 +7,7 @@ from sinsekvo.execution.plan_access import Workspace
 from sinsekvo.reconcile.engine import Depth, Report, reconcile
 from sinsekvo.reconcile.observe import observe
 from tests.fixtures.agent import SimulatedAgent
+from tests.fixtures.plans import stages_of
 
 PLAN = "demo"
 
@@ -24,8 +25,18 @@ def plan_file(repo: Path, plan_id: str = PLAN) -> Path:
 
 
 def set_checkbox(repo: Path, item_id: str, *, checked: bool, plan_id: str = PLAN) -> None:
-    """Edit the item's box by hand, as a human would."""
+    """Edit the item's box by hand, as a human would.
+
+    Unchecking an item also removes its ``Stages`` section, so that the plan
+    stays valid: a section in an unchecked item is ``plan.item.stages_unchecked``
+    (``tests/integration/test_digest_versions.py``).
+    """
     path = plan_file(repo, plan_id)
+    if not checked:
+        data = path.read_bytes()
+        section = stages_of(data, item_id, plan_id)
+        if section is not None:
+            path.write_bytes(data.replace(section, b"", 1))
     lines = path.read_bytes().split(b"\n")
     heading = f"### {item_id} ".encode()
     start = next(index for index, line in enumerate(lines) if line.startswith(heading))

@@ -10,11 +10,25 @@ WORKERS = (
     "sinsekvo-openspec-archive",
 )
 COMMAND_VERSION = "1"
-AGENT_VERSION = "2"
-# The apply and archive skills are at version 2 since they commit a plan's progress.
+# Version 2 of the apply and archive skills commit a plan's progress; the next version of every
+# skill states the commit rule for the whole session, and adaptive repair and amendment. Version 4
+# of the apply skill records an amended revision and says when an amended plan is committed.
+# Version 5 of the apply skill passes worker identifiers, and version 3 of the status skill
+# describes the stage rows.
 SKILL_VERSIONS = {
-    skill: "2" if skill in ("sinsekvo-apply", "sinsekvo-archive") else "1" for skill in SKILLS
+    "sinsekvo-explore": "2",
+    "sinsekvo-propose": "2",
+    "sinsekvo-apply": "5",
+    "sinsekvo-verify": "2",
+    "sinsekvo-status": "3",
+    "sinsekvo-archive": "3",
 }
+# The apply and propose workers are at version 3 since adaptive repair and amendment.
+AGENT_VERSIONS = {
+    worker: "3" if worker in ("sinsekvo-openspec-apply", "sinsekvo-openspec-propose") else "2"
+    for worker in WORKERS
+}
+assert set(SKILL_VERSIONS) == set(SKILLS)
 
 
 def claude_code_assets() -> list[dict[str, str]]:
@@ -42,7 +56,7 @@ def claude_code_assets() -> list[dict[str, str]]:
             {
                 "kind": "agent",
                 "name": worker,
-                "version": AGENT_VERSION,
+                "version": AGENT_VERSIONS[worker],
                 "path": f".claude/agents/{worker}.md",
             }
             for worker in WORKERS

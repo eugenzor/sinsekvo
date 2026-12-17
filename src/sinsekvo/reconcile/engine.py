@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from sinsekvo.core.paths import resolve_within
 from sinsekvo.errors import InvalidInputError
+from sinsekvo.execution.completion import completed_section
 from sinsekvo.execution.plan_access import check_approval
 from sinsekvo.execution.policy import open_attempt
 from sinsekvo.execution.provenance import snapshot_differences, snapshot_of
@@ -621,7 +622,34 @@ class _Engine:
                     f"invoke Apply again or run `sinsekvo run recover {self.observation.plan_id}`"
                 ),
             )
+        self.check_stages(item)
         return "completed"
+
+    def check_stages(self, item: PlanItem) -> None:
+        """A completed item's ``Stages`` section must equal the section rendered from its records.
+
+        A missing section is no finding; under an approval of digest version 1 the
+        section is part of the approved bytes, and nothing is compared.
+        """
+        observation = self.observation
+        validation = observation.validation
+        document = observation.document
+        state = observation.state
+        if item.stages_range is None or validation is None or document is None or state is None:
+            return
+        if validation.digest is None or validation.digest.version < 2:
+            return
+        rendered = completed_section(document, state, item.id)
+        start, end = item.stages_range
+        if rendered is None or document.source[start:end] == rendered:
+            return
+        self.add(
+            codes.STAGES_MISMATCH,
+            "repair",
+            f"the Stages section of completed item `{item.id}` differs from its records",
+            item_id=item.id,
+            remediation=(f"invoke Apply again or run `sinsekvo run recover {observation.plan_id}`"),
+        )
 
     def completed_evidence_problems(self, record: ItemState, recorded: str) -> list[str]:
         observation = self.observation

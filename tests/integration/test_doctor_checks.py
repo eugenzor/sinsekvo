@@ -98,6 +98,7 @@ def test_facts_of_a_healthy_repository(
         ("openspec-apply-change", True, True, "user"),
         ("openspec-archive-change", True, True, "user"),
         ("openspec-sync-specs", False, False, None),
+        ("openspec-update-change", False, False, None),
     ]
     assert openspec["workflows"][0]["path"] == str(
         home_dir / ".claude" / "skills" / "openspec-explore" / "SKILL.md"
@@ -341,8 +342,11 @@ def test_optional_sync_skill_is_reported_as_information(
     report = run_doctor(initialized_repo, home_dir)
 
     information = [finding for finding in report.findings if finding.severity == "info"]
-    assert [finding.check for finding in information] == ["openspec.workflows"]
+    assert [finding.check for finding in information] == ["openspec.workflows"] * 2
     assert "`openspec-sync-specs`" in information[0].message
+    assert "`openspec-update-change`" in information[1].message
+    assert "`openspec-propose`" in information[1].message
+    assert report.blocking == ()
 
 
 def test_custom_openspec_profile_does_not_matter(initialized_repo: Path, home_dir: Path) -> None:

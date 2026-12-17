@@ -18,6 +18,11 @@ SPECIFICATION = Path(__file__).parents[2] / "docs" / "sinsekvo-specification-v0.
 DEPARTURES: dict[tuple[str, ...], object] = {
     ("openspec", "models", "archive", "model"): "sonnet",  # DEV-32
     ("execution", "auto_commit"): True,  # DEV-31
+    ("execution", "adaptive_repair"): {  # DEV-33
+        "paths": ["tests/**", "test/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"],
+        "max_per_plan": 5,
+    },
+    ("pricing",): {},  # DEV-34
 }
 _ABSENT = object()
 
@@ -106,6 +111,10 @@ def test_template_parses_to_the_documented_defaults() -> None:
             "allow_dirty_worktree": False,
             "archive_plan_automatically": False,
             "auto_commit": True,
+            "adaptive_repair": {
+                "paths": ["tests/**", "test/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"],
+                "max_per_plan": 5,
+            },
         },
         "verification": {
             "model": "fable",
@@ -113,6 +122,7 @@ def test_template_parses_to_the_documented_defaults() -> None:
             "item_checks": [],
             "final_checks": [],
         },
+        "pricing": {},
     }
 
 
@@ -131,5 +141,13 @@ def test_default_configuration_resolves() -> None:
     assert config.execution.allow_dirty_worktree is False
     assert config.execution.archive_plan_automatically is False
     assert config.execution.auto_commit is True
+    assert config.execution.adaptive_repair.paths == [
+        "tests/**",
+        "test/**",
+        "**/__tests__/**",
+        "**/*.test.*",
+        "**/*.spec.*",
+    ]
+    assert config.execution.adaptive_repair.max_per_plan == 5
     assert config.verification.item_checks == []
     assert config.verification.final_checks == []

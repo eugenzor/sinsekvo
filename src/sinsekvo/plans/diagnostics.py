@@ -50,6 +50,7 @@ ITEM_SECTION_DUPLICATE = "plan.item.section_duplicate"
 ITEM_SECTION_UNKNOWN = "plan.item.section_unknown"
 ITEM_SECTION_ORDER = "plan.item.section_order"
 ITEM_CRITERIA_EMPTY = "plan.item.criteria_empty"
+ITEM_STAGES_UNCHECKED = "plan.item.stages_unchecked"
 CHANGE_ID_INVALID = "plan.change_id.invalid"
 CHANGE_ID_DUPLICATE = "plan.change_id.duplicate"
 CHANGE_ID_PLAN_COLLISION = "plan.change_id.plan_collision"
@@ -108,6 +109,7 @@ ALL_CODES: tuple[str, ...] = (
     ITEM_SECTION_UNKNOWN,
     ITEM_SECTION_ORDER,
     ITEM_CRITERIA_EMPTY,
+    ITEM_STAGES_UNCHECKED,
     CHANGE_ID_INVALID,
     CHANGE_ID_DUPLICATE,
     CHANGE_ID_PLAN_COLLISION,

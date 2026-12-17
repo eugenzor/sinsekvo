@@ -8,7 +8,7 @@ import pytest
 
 from sinsekvo.plans.digest import ApprovalDigest, approval_digest, normalized_plan_bytes
 from tests.fixtures.plan_corpus import valid_plan
-from tests.fixtures.plans import ItemSpec, document_for, parse, render_plan
+from tests.fixtures.plans import STAGES_LINES, ItemSpec, document_for, parse, render_plan
 
 SMALL_PLAN = render_plan(
     "demo",
@@ -59,7 +59,7 @@ def test_known_answer_matches_the_documented_framing() -> None:
         stream += struct.pack(">Q", len(name)) + name + struct.pack(">Q", len(content)) + content
     expected = "sha256:" + hashlib.sha256(stream).hexdigest()
 
-    digest = approval_digest(document_for(plan), {"proposal.md": proposal})
+    digest = approval_digest(document_for(plan), {"proposal.md": proposal}, version=1)
 
     assert digest == ApprovalDigest("sha256", 1, expected, ("plan.md", "proposal.md"))
 
@@ -76,7 +76,7 @@ def test_known_answer_without_a_proposal() -> None:
         + normalized
     )
 
-    digest = approval_digest(document_for(plan), {})
+    digest = approval_digest(document_for(plan), {}, version=1)
 
     assert digest.value == "sha256:" + hashlib.sha256(stream).hexdigest()
     assert digest.inputs == ("plan.md",)
@@ -87,7 +87,7 @@ def test_digest_reports_algorithm_version_value_and_inputs() -> None:
 
     assert digest.to_json() == {
         "algorithm": "sha256",
-        "version": 1,
+        "version": 2,
         "value": digest.value,
         "inputs": ["plan.md", "proposal.md"],
     }
@@ -282,3 +282,107 @@ def test_every_single_byte_edit_of_the_proposal_changes_the_digest() -> None:
     for offset, byte in enumerate(proposal):
         replacement = b"x" if byte != ord("x") else b" "
         assert _digest(plan, proposal[:offset] + replacement + proposal[offset + 1 :]) != original
+
+
+# Version 2: the Stages sections are left out
+
+STAGED = render_plan(
+    "demo",
+    [
+        ItemSpec("001", "sv-demo-001-a", checked=True, stages=STAGES_LINES),
+        ItemSpec("002", "sv-demo-002-b", depends_on=("001",), checked=True, stages=STAGES_LINES),
+        ItemSpec("003", "sv-demo-003-c", depends_on=("002",)),
+    ],
+)
+UNSTAGED = render_plan(
+    "demo",
+    [
+        ItemSpec("001", "sv-demo-001-a", checked=True),
+        ItemSpec("002", "sv-demo-002-b", depends_on=("001",), checked=True),
+        ItemSpec("003", "sv-demo-003-c", depends_on=("002",)),
+    ],
+)
+
+
+def test_known_answer_for_version_2() -> None:
+    plan = valid_plan("stages.md")
+    proposal = b"# Proposal\n\nWhy this plan exists.\n"
+    without = valid_plan("minimal.md").replace(b"- [x] Complete", b"- [ ] Complete")
+    stream = b"sinsekvo plan digest v2\n" + struct.pack(">Q", 2)
+    for name, content in ((b"plan.md", without), (b"proposal.md", proposal)):
+        stream += struct.pack(">Q", len(name)) + name + struct.pack(">Q", len(content)) + content
+    expected = "sha256:" + hashlib.sha256(stream).hexdigest()
+
+    digest = approval_digest(document_for(plan), {"proposal.md": proposal})
+
+    assert digest == ApprovalDigest("sha256", 2, expected, ("plan.md", "proposal.md"))
+
+
+def test_versions_1_and_2_of_the_same_content_differ() -> None:
+    document = document_for(valid_plan("minimal.md"))
+
+    first = approval_digest(document, {}, version=1)
+    second = approval_digest(document, {}, version=2)
+
+    assert (first.version, second.version) == (1, 2)
+    assert first.value != second.value
+    assert normalized_plan_bytes(document, 1) == normalized_plan_bytes(document, 2)
+
+
+def test_unsupported_version_is_refused() -> None:
+    with pytest.raises(ValueError, match="version 3"):
+        approval_digest(document_for(valid_plan("minimal.md")), {}, version=3)
+
+
+def test_a_written_section_keeps_the_version_2_digest() -> None:
+    assert _digest(STAGED) == _digest(UNSTAGED)
+    assert _digest(valid_plan("stages.md")) == _digest(valid_plan("minimal.md"))
+    crlf = valid_plan("stages-crlf.md")
+    assert _digest(crlf) == _digest(valid_plan("minimal.md").replace(b"\n", b"\r\n"))
+
+
+def test_a_section_changes_the_version_1_digest() -> None:
+    def first(data: bytes) -> str:
+        return approval_digest(document_for(data), {}, version=1).value
+
+    assert first(STAGED) != first(UNSTAGED)
+
+
+def test_edits_inside_a_section_keep_the_version_2_digest() -> None:
+    original = _digest(STAGED)
+    edited_cell = STAGED.replace(b"| 210k   |", b"| 999k   |", 1)
+    added_text = STAGED.replace(
+        b"| 4m       |\n\n### 002", b"| 4m       |\n\nA note somebody added.\n\n### 002", 1
+    )
+    assert edited_cell != STAGED
+    assert added_text != STAGED
+
+    assert _digest(edited_cell) == original
+    assert _digest(added_text) == original
+
+
+def test_every_single_byte_edit_outside_markers_and_sections_changes_the_digest() -> None:
+    document = document_for(STAGED)
+    original = approval_digest(document, {}).value
+    markers = {item.marker_offset for item in document.plan.items}
+    inside = {
+        offset
+        for item in document.plan.items
+        if item.stages_range is not None
+        for offset in range(*item.stages_range)
+    }
+    assert len(inside) > 0
+    replacements = [bytes([value]) for value in b" x#-`|\n0Z"]
+    undetected: list[tuple[int, bytes]] = []
+
+    for offset, byte in enumerate(STAGED):
+        if offset in markers or offset in inside:
+            continue
+        for replacement in replacements:
+            if replacement[0] == byte:
+                continue
+            digest = _digest_or_none(STAGED[:offset] + replacement + STAGED[offset + 1 :])
+            if digest == original:
+                undetected.append((offset, replacement))
+
+    assert undetected == []

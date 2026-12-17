@@ -29,6 +29,7 @@ from tests.fixtures.plan_corpus import invalid_plan
 from tests.fixtures.plan_edits import APPROVED_CONTENT_EDITS, edit_approved_content
 from tests.fixtures.plans import chained_items, write_plan
 from tests.fixtures.processes import living_process
+from tests.fixtures.release import SKILL_VERSIONS
 from tests.fixtures.runtime import runtime_snapshot
 
 DEFAULT_ROUTING = {
@@ -67,8 +68,10 @@ def test_first_start(initialized_repo: Path) -> None:
         "skillVersions",
         "baseline",
         "autoCommit",
+        "commit",
         "resumed",
         "resumedTargets",
+        "returnedToApply",
         "repairs",
         "interruptedRun",
         "lockTakenOver",
@@ -80,14 +83,7 @@ def test_first_start(initialized_repo: Path) -> None:
         None,
         None,
     )
-    assert document["skillVersions"] == {
-        "sinsekvo-apply": "2",
-        "sinsekvo-archive": "2",
-        "sinsekvo-explore": "1",
-        "sinsekvo-propose": "1",
-        "sinsekvo-status": "1",
-        "sinsekvo-verify": "1",
-    }
+    assert document["skillVersions"] == SKILL_VERSIONS
     assert document["provenanceDigest"].startswith("sha256:")
     assert (document["status"], document["resumed"], document["stateRevision"]) == (
         "running",
@@ -644,7 +640,7 @@ def test_unsupported_state_version_through_commands(
     agent = prepare(initialized_repo, fake_openspec)
     path = initialized_repo / "sinsekvo" / ".runtime" / "demo" / "state.json"
     document = json.loads(path.read_text())
-    document["schemaVersion"] = 2
+    document["schemaVersion"] = 4
     path.write_text(json.dumps(document))
     before = path.read_bytes()
 
@@ -691,3 +687,198 @@ def test_status_of_a_plan_never_approved_has_no_persisted_state(initialized_repo
         None,
     )
     assert status["currentDigest"].startswith("sha256:")
+
+
+# Resuming blocked items
+
+
+def _exhaust_verify(agent: SimulatedAgent) -> None:
+    agent.script[("001", "verify", 1)] = "fail"
+    agent.script[("001", "verify", 2)] = "fail"
+    final = agent.drive()
+    assert (final.next["stage"], final.next["code"]) == ("verify", "attempts.exhausted")
+    assert agent.release().returncode == 0
+
+
+def test_reapproved_plan_resumes_a_failed_verification_at_apply(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """Issue 3: a re-approved plan must not verify unrepaired work."""
+    agent = prepare(initialized_repo, fake_openspec, chained_items(2))
+    _exhaust_verify(agent)
+    write_demo_plan(initialized_repo, chained_items(2), revision=2)
+    commit_all(initialized_repo)
+    approved = agent.approve()
+    assert approved.json()["approval"]["amendedItems"] == []
+    revision = state_of(initialized_repo)["stateRevision"]
+    events = len(events_of(initialized_repo))
+
+    result = agent.start()
+
+    assert result.returncode == 0, result.stderr
+    document = result.json()
+    assert (document["resumedTargets"], document["returnedToApply"]) == (["001"], ["001"])
+    assert state_of(initialized_repo)["stateRevision"] == revision + 1
+    assert len(events_of(initialized_repo)) == events + 1
+    started = events_of(initialized_repo)[-1]
+    assert (started["type"], started["data"]["returnedToApply"]) == ("run.started", ["001"])
+    offered = agent.next()
+    assert (offered["stage"], offered["attempt"]) == ("apply", 3)
+    assert agent.context("001")["failedVerification"].endswith("item-001-verify-2.json")
+    item = state_of(initialized_repo)["items"]["001"]
+    assert (item["applyRoundStart"], item["verification"]) == (3, None)
+
+
+def test_blocked_verdict_resumes_at_verify(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.script[("001", "verify", 1)] = "block"
+    assert agent.drive().next["code"] == "stage.blocked"
+    assert agent.release().returncode == 0
+
+    result = agent.start()
+
+    assert result.returncode == 0, result.stderr
+    assert result.json()["returnedToApply"] == []
+    item = state_of(initialized_repo)["items"]["001"]
+    assert (item["status"], item["stage"]) == ("running", "verify")
+
+
+def test_failed_verify_gate_resumes_at_verify(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.script[("001", "verify", 1)] = "omit-criterion"
+    agent.script[("001", "verify", 2)] = "omit-criterion"
+    agent.drive()
+    agent.drive()
+    assert agent.next()["code"] == "attempts.exhausted"
+    assert agent.release().returncode == 0
+    write_demo_plan(initialized_repo, revision=2)
+    commit_all(initialized_repo)
+    assert agent.approve().returncode == 0
+
+    result = agent.start()
+
+    assert result.returncode == 0, result.stderr
+    assert result.json()["returnedToApply"] == []
+    assert agent.next()["stage"] == "verify"
+
+
+def test_raised_attempt_limit_resumes_an_exhausted_item(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec, chained_items(1))
+    _exhaust_verify(agent)
+    assert agent.start().json()["error"]["code"] == "run.blocked"
+    configure(initialized_repo, execution={"max_attempts_per_stage": 4})
+    refused = agent.start()
+    assert refused.json()["error"]["code"] == "provenance.changed"
+    digest = refused.json()["error"]["remediation"].split("--acknowledge-provenance ")[1]
+    digest = digest.split("`")[0]
+
+    result = agent.start("--acknowledge-provenance", digest)
+
+    assert result.returncode == 0, result.stderr
+    assert result.json()["returnedToApply"] == ["001"]
+    # The item's unfinished work is uncommitted too; it is committed with the item.
+    assert result.json()["commit"] is None
+    assert agent.next()["stage"] == "apply"
+
+
+def test_refusal_names_both_remedies_of_an_exhausted_budget(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec, chained_items(1))
+    _exhaust_verify(agent)
+
+    refused = agent.start()
+
+    assert refused.returncode == 3
+    error = refused.json()["error"]
+    assert error["code"] == "run.blocked"
+    assert "001 at verify: [attempts.exhausted] `verify` used 2 of 2 attempts" in error["message"]
+    assert "revise the plan and approve it again" in error["remediation"]
+    assert "execution.max_attempts_per_stage" in error["remediation"]
+    assert not lock_path(initialized_repo).exists()
+
+
+def test_refusal_of_a_provenance_mismatch_names_no_attempt_limit(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.script[("001", "apply", 1)] = "mismatch"
+    agent.drive()
+    assert agent.release().returncode == 0
+
+    error = agent.start().json()["error"]
+
+    assert error["code"] == "run.blocked"
+    assert "revise the plan" in error["remediation"]
+    assert "max_attempts_per_stage" not in error["remediation"]
+
+
+# Repair blockers
+
+
+def _blocked_outside_policy(repo: Path, fake: FakeOpenSpec) -> SimulatedAgent:
+    agent = prepare(repo, fake, start=False)
+    configure(repo, execution={"adaptive_repair": {"paths": ["tests/**"]}})
+    commit_all(repo)
+    assert agent.start().returncode == 0
+    agent.outside_file = "src/app/signals.py"
+    agent.script[("001", "verify", 1)] = "fail-outside"
+    assert agent.drive().next["code"] == "repair.outside_policy"
+    assert agent.release().returncode == 0
+    return agent
+
+
+def test_repair_blocker_without_a_change_refuses(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _blocked_outside_policy(initialized_repo, fake_openspec)
+    before = runtime_snapshot(initialized_repo)
+
+    refused = agent.start()
+
+    assert refused.returncode == 3
+    error = refused.json()["error"]
+    assert error["code"] == "run.blocked"
+    assert "[repair.outside_policy]" in error["message"]
+    assert "src/app/signals.py" in error["message"]
+    assert "execution.adaptive_repair.paths" in error["remediation"]
+    assert not lock_path(initialized_repo).exists()
+    assert runtime_snapshot(initialized_repo) == before
+
+
+def test_widened_patterns_resume_a_repair_blocker(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _blocked_outside_policy(initialized_repo, fake_openspec)
+    configure(
+        initialized_repo, execution={"adaptive_repair": {"paths": ["tests/**", "src/app/**"]}}
+    )
+    refused = agent.start()
+    digest = refused.json()["error"]["remediation"].split("--acknowledge-provenance ")[1]
+
+    result = agent.start("--acknowledge-provenance", digest.split("`")[0])
+
+    assert result.returncode == 0, result.stderr
+    assert (result.json()["resumedTargets"], result.json()["returnedToApply"]) == (
+        ["001"],
+        ["001"],
+    )
+    assert agent.next()["stage"] == "apply"
+
+
+def test_approved_amendment_resumes_a_repair_blocker(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _blocked_outside_policy(initialized_repo, fake_openspec)
+    assert agent.amend("001", "Also repair src/app/signals.py.", "Widen item 001").returncode == 0
+
+    result = agent.start()
+
+    assert result.returncode == 0, result.stderr
+    assert agent.next()["stage"] == "propose"

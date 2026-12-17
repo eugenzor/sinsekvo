@@ -56,3 +56,40 @@ def test_any_resolved_value_change_changes_the_digest(tmp_path: Path) -> None:
 
     assert baseline not in digests
     assert len(set(digests)) == len(digests)
+
+
+def test_one_repair_pattern_changes_the_digest(tmp_path: Path) -> None:
+    first = 'schema_version: 1\nexecution:\n  adaptive_repair:\n    paths: ["tests/**"]\n'
+    second = 'schema_version: 1\nexecution:\n  adaptive_repair:\n    paths: ["test/**"]\n'
+
+    assert _digest(tmp_path, first) != _digest(tmp_path, second)
+
+
+def test_omitted_repair_settings_give_the_default_digest(tmp_path: Path) -> None:
+    text = "schema_version: 1\nexecution:\n  auto_commit: true\n"
+
+    assert _digest(tmp_path, text) == default_config().digest
+
+
+# The digest of the bundled defaults before `pricing` existed.
+DIGEST_BEFORE_PRICING = "sha256:612710fcb7f86323ef3fdfcce9b8e5db83ed76b565da4e5118df0c7f09da29fa"
+
+
+def test_bundled_default_digest_is_unchanged_by_pricing() -> None:
+    assert default_config().digest == DIGEST_BEFORE_PRICING
+
+
+def test_rates_do_not_change_the_digest(tmp_path: Path) -> None:
+    first = _digest(
+        tmp_path,
+        "schema_version: 1\npricing:\n"
+        "  claude-opus-5-5: {input: 10, output: 50, cache_write: 12.5, cache_read: 1}\n",
+    )
+    second = _digest(
+        tmp_path,
+        "schema_version: 1\npricing:\n"
+        "  claude-opus-5-5: {input: 15, output: 75, cache_write: 18.75, cache_read: 1.5}\n"
+        "  claude-sonnet-5-5: {input: 3, output: 15, cache_write: 3.75, cache_read: 0.3}\n",
+    )
+
+    assert first == second == default_config().digest

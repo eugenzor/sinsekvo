@@ -348,6 +348,7 @@ def step_apply(session: Session) -> list[CheckResult]:
         checks.check_interruption(state, interrupted),
         checks.check_order(events, observations, items),
         checks.check_provenance(state),
+        checks.check_usage(state, [interrupted, summary]),
         checks.check_delegations([interrupted, summary], PLAN_ID),
         checks.check_worker_skills([interrupted, summary]),
         checks.check_delegation_messages([interrupted, summary], tokens, PLAN_ID),

@@ -317,3 +317,101 @@ def test_repeated_status_of_a_completed_plan_has_no_effect(
     )
     assert document["completedAt"] == state_of(initialized_repo)["completedAt"]
     assert tree_snapshot(initialized_repo) == before
+
+
+def test_exhausted_verify_budget_names_both_remedies(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.script[("001", "verify", 1)] = "fail"
+    agent.script[("001", "verify", 2)] = "fail"
+    agent.drive()
+
+    action = _json(agent)["nextAction"]
+
+    assert action["code"] == "attempts.exhausted"
+    message = action["message"]
+    assert "item 001 at verify" in message
+    assert "`verify` used 2 of 2 attempts" in message
+    assert "revise the plan and approve it again" in message
+    assert "execution.max_attempts_per_stage" in message
+
+
+def test_provenance_mismatch_names_only_the_plan_revision(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.script[("001", "apply", 1)] = "mismatch"
+    agent.drive()
+
+    message = _json(agent)["nextAction"]["message"]
+
+    assert "revise the plan and approve it again" in message
+    assert "max_attempts_per_stage" not in message
+
+
+def test_plan_without_amendments_or_repairs(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    complete_through(agent, "001")
+
+    persisted = _json(agent)["persisted"]
+
+    assert [(a["planRevision"], a["note"], a["amendedItems"]) for a in persisted["approvals"]] == [
+        (1, None, [])
+    ]
+    assert persisted["adaptiveRepairs"] == {"used": 0, "limit": 5, "repairs": []}
+    assert all(
+        attempt["adaptiveRepair"] == []
+        for item in persisted["items"]
+        for attempt in item["attempts"]
+    )
+    text = _status(agent).stdout
+    assert "Amendments:" not in text
+    assert "Adaptive repairs" not in text
+
+
+def test_never_approved_plan_has_no_approvals_or_repairs(initialized_repo: Path) -> None:
+    write_demo_plan(initialized_repo)
+
+    document = _json(initialized_repo)
+
+    # Without runtime state nothing is persisted: no approval and no repair.
+    assert document["persisted"] is None
+    text = _status(initialized_repo).stdout
+    assert "Amendments:" not in text
+    assert "Adaptive repairs" not in text
+
+
+def test_amendment_and_repair_are_listed(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.outside_file = "tests/agent_evals/stub_agent.py"
+    agent.script[("001", "verify", 1)] = "fail-outside"
+    agent.script[("001", "apply", 2)] = "repair"
+    agent.advance_to("001", "archive")
+    agent.advance_to("002", "apply")
+    assert agent.release().returncode == 0
+    note = "Repair the stub of item 001 inside item 002"
+    assert agent.amend("002", "Also repair the stub.", note).returncode == 0
+
+    document = _json(agent)
+
+    persisted = document["persisted"]
+    assert persisted["approvals"][-1]["planRevision"] == 2
+    assert (persisted["approvals"][-1]["note"], persisted["approvals"][-1]["amendedItems"]) == (
+        note,
+        ["002"],
+    )
+    assert persisted["adaptiveRepairs"] == {
+        "used": 1,
+        "limit": 5,
+        "repairs": [{"itemId": "001", "attempt": 2, "files": ["tests/agent_evals/stub_agent.py"]}],
+    }
+    lines = _status(agent).stdout.splitlines()
+    assert f"  revision 2 amended 002: {note}" in lines
+    assert "  001 apply #2: tests/agent_evals/stub_agent.py" in lines
+    assert lines.index("Amendments:") < len(lines) - 1
+    assert lines[-1].startswith("Next action:")

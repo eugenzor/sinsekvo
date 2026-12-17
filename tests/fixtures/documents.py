@@ -372,7 +372,10 @@ def changelog_problems(text: str, version: str) -> list[str]:
         problems.append(f"the newest entry {newest!r} is not version {version}")
     if "Unreleased" not in newest:
         problems.append("the newest entry is not marked as unreleased")
-    body = sections(text)[newest].body
+    first = entries[-1]
+    if not first.startswith("[0.1.0]"):
+        problems.append(f"the oldest entry {first!r} is not the first version 0.1.0")
+    body = sections(text)[first].body
     topics = (
         "Command line",
         "Plan format",
@@ -383,6 +386,6 @@ def changelog_problems(text: str, version: str) -> list[str]:
         "Supported environment",
     )
     problems += [
-        f"the entry does not cover {topic}" for topic in topics if f"**{topic}.**" not in body
+        f"the first entry does not cover {topic}" for topic in topics if f"**{topic}.**" not in body
     ]
     return problems

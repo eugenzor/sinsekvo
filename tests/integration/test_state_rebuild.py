@@ -1,5 +1,6 @@
 """Rebuilding a missing state.json only from evidence."""
 
+import json
 import shutil
 from pathlib import Path
 
@@ -58,6 +59,17 @@ def test_rebuild_after_the_state_file_is_lost(
         ("propose", 1, "interrupted"),
         ("apply", 1, "interrupted"),
     ]
+    assert state["schemaVersion"] == 3
+    assert second["applyRoundStart"] == 2
+    assert second["definitionDigest"] is not None
+    assert all(attempt["adaptiveRepair"] == [] for attempt in second["attempts"])
+    every_attempt = [
+        attempt
+        for target in [*state["items"].values(), state["final"]]
+        for attempt in target["attempts"]
+    ]
+    assert every_attempt
+    assert all(attempt["usage"] is None for attempt in every_attempt)
     event = events_of(initialized_repo)[-1]
     assert event["type"] == "state.reconstructed"
     assert event["data"]["completedItems"] == ["001"]
@@ -131,3 +143,24 @@ def test_verification_evidence_changed(initialized_repo: Path, fake_openspec: Fa
     assert result.returncode == 3
     assert not (_runtime(initialized_repo) / "state.json").exists()
     shutil.rmtree(_runtime(initialized_repo))
+
+
+def test_rebuild_accepts_version_1_evidence(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """Evidence an earlier release wrote proves a completed item after the upgrade."""
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.evidence_version = 1
+    complete_through(agent, "001")
+    agent.open("002", "apply")
+    assert agent.pause().returncode == 0
+    evidence = _runtime(initialized_repo) / "evidence" / "item-001-verify-1.json"
+    assert json.loads(evidence.read_text())["schemaVersion"] == 1
+    (_runtime(initialized_repo) / "state.json").unlink()
+
+    result = agent.cli("run", "recover", "demo", "--json")
+
+    assert result.returncode == 0, result.stderr
+    first = state_of(initialized_repo)["items"]["001"]
+    assert first["status"] == "completed"
+    assert first["verification"]["evidence"]["path"].endswith("item-001-verify-1.json")

@@ -18,9 +18,23 @@ _PROMPT_OPENING = b"```text"
 _PROMPT_CLOSING = b"```"
 
 
+# The lines of a ``Stages`` section as Sinsekvo writes it, without the empty line above it.
+STAGES_LINES: tuple[str, ...] = (
+    "#### Stages",
+    "",
+    "| Action  | Model | Effort | Tokens | Price  | Started at        | Duration |",
+    "| ------- | ----- | ------ | ------ | ------ | ----------------- | -------- |",
+    "| explore | fable | high   | 210k   | ~$0.40 | 2026-12-17 09:02Z | 4m       |",
+)
+
+
 @dataclass(frozen=True)
 class ItemSpec:
-    """One item of a rendered plan. ``prompt`` uses LF and ends with one."""
+    """One item of a rendered plan. ``prompt`` uses LF and ends with one.
+
+    ``stages`` holds the lines of a ``Stages`` section after the prompt, each
+    without its line ending; ``None`` renders none.
+    """
 
     item_id: str
     change_id: str
@@ -29,6 +43,7 @@ class ItemSpec:
     title: str = "An item"
     criteria: tuple[str, ...] = ("The item is done.",)
     prompt: str = "Implement the item.\n"
+    stages: tuple[str, ...] | None = None
 
 
 def render_plan(
@@ -80,6 +95,8 @@ def render_plan(
             *item.prompt.removesuffix("\n").split("\n"),
             "```",
         ]
+        if item.stages is not None:
+            lines += ["", *item.stages]
     text = newline.join(lines) + (newline if final_newline else "")
     return text.encode("utf-8")
 
@@ -129,6 +146,32 @@ def fenced_prompts(data: bytes) -> list[bytes]:
         else:
             current.append(line)
     return prompts
+
+
+def strip_stages(data: bytes, plan_id: str = "demo") -> bytes:
+    """The bytes of a valid plan without the recorded range of any ``Stages`` section."""
+    plan = parse(data, plan_id).plan
+    assert plan is not None
+    kept = bytearray()
+    position = 0
+    for item in plan.items:
+        if item.stages_range is not None:
+            start, end = item.stages_range
+            kept += data[position:start]
+            position = end
+    return bytes(kept + data[position:])
+
+
+def stages_of(data: bytes, item_id: str, plan_id: str = "demo") -> bytes | None:
+    """The bytes of the recorded ``Stages`` section of ``item_id``, or ``None``."""
+    plan = parse(data, plan_id).plan
+    assert plan is not None
+    item = plan.item(item_id)
+    assert item is not None
+    if item.stages_range is None:
+        return None
+    start, end = item.stages_range
+    return data[start:end]
 
 
 def parse(data: bytes, plan_id: str = "demo") -> ParsedPlan:

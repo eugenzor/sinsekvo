@@ -59,6 +59,10 @@ class PlanItem(_Model):
     ``line`` is the one-based line of the item heading and ``marker_offset``
     the byte offset of the completion marker in the plan file. ``prompt`` is
     the exact text between the delimiter lines of the prompt fence.
+    ``stages_range`` is the byte range of the item's ``Stages`` section, which
+    only a checked item holds; its content is not part of the item.
+    ``end_offset`` is the offset just after the line ending of the item's last
+    non-blank line, or the end of the file when that line has none.
     """
 
     id: ItemId
@@ -70,6 +74,8 @@ class PlanItem(_Model):
     depends_on: tuple[ItemId, ...]
     criteria: tuple[NonBlank, ...] = Field(min_length=1)
     prompt: NonBlank
+    stages_range: tuple[int, int] | None = None
+    end_offset: int | None = Field(default=None, ge=0)
 
 
 class Plan(_Model):
@@ -142,6 +148,8 @@ def _build_item(item: ItemOutline) -> PlanItem:
         depends_on=_present(_present(item.depends_on, "dependencies").item_ids, "dependencies"),
         criteria=item.criteria,
         prompt=_present(item.prompt, "prompt"),
+        stages_range=item.stages_range,
+        end_offset=item.end_offset,
     )
 
 

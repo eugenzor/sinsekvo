@@ -10,12 +10,18 @@ logged with ``FAKE_OPENSPEC_ACTOR=agent`` so that tests can tell them from
 Sinsekvo's, and Sinsekvo's Git invocations are logged by a wrapper on the
 search path.
 
-When the answer of ``run transition`` or ``archive`` names a commit, the
-driver stages the worktree and commits it with exactly the given message, as
-the apply and archive skills have an agent do. That is a Git call of its own,
+When the answer of ``run start``, ``run transition`` or ``archive`` names a
+commit, the driver stages the worktree and commits it with exactly the given
+message, as the apply and archive skills have an agent do. That is a Git call of its own,
 which the wrapper does not log: the log holds only what Sinsekvo ran.
 ``omit_commits`` names the targets whose commit the driver leaves out, like
 an agent whose host denied the command.
+
+With ``transcripts`` set, every closing transition names the worker that did
+the stage with ``--worker-id``, as the apply skill passes the identifier the
+host returned, and the driver first places that worker's synthetic transcript
+under the home directory (``tests/fixtures/transcripts.py``), as Claude Code
+would have written it.
 
 Each agent has a session: a sleeping child process that it names as the
 run's owner with ``--owner-pid``. Ending the session kills that process, as
@@ -40,11 +46,19 @@ from typing import Any, Literal
 
 import yaml
 
+from sinsekvo.verification.evidence import parse_evidence
 from tests.fixtures.cli import CliResult, invoke_cli, run_cli
 from tests.fixtures.config_edit import synchronize
 from tests.fixtures.crash import When, run_crashing
-from tests.fixtures.evidence import check_run, evidence_document, write_evidence
+from tests.fixtures.evidence import (
+    adaptive_repair,
+    check_run,
+    evidence_document,
+    outside_finding,
+    write_evidence,
+)
 from tests.fixtures.fake import FakeOpenSpec
+from tests.fixtures.transcripts import Call, write_calls
 
 AGENT = "agent"
 PASSING_CHECK = [sys.executable, "-c", "pass"]
@@ -60,10 +74,21 @@ Behavior = Literal[
     "mismatch",
     "interrupt-before",
     "interrupt-after",
+    "fail-outside",
+    "repair",
 ]
 INTERRUPTIONS = frozenset({"interrupt-before", "interrupt-after"})
 # What the `mismatch` behavior reports as observed: a model no stage of a test requests.
 MISMATCHED_MODEL = "haiku"
+# The test of an earlier item that the `fail-outside` verifier finds flaky.
+FLAKY_TEST = "tests/earlier/test_stub.py"
+# The model the synthetic transcripts of the workers name, and the calls of one delegation:
+# 4,000 input, 1,000 output, 5,000 cache write and 40,000 cache read tokens, 50,000 in all.
+TRANSCRIPT_MODEL = "claude-opus-5-5"
+TRANSCRIPT_CALLS = (
+    Call("msg-1", TRANSCRIPT_MODEL, 3_000, 600, 5_000, 10_000, lines=3),
+    Call("msg-2", TRANSCRIPT_MODEL, 1_000, 400, 0, 30_000, lines=2),
+)
 
 
 def configure(repo: Path, *, sync: bool = True, **sections: Mapping[str, Any]) -> None:
@@ -138,6 +163,18 @@ class Step:
         return None
 
 
+@dataclass(frozen=True)
+class Closing:
+    """A stage whose work is done and whose closing transition is still to be sent."""
+
+    item_id: str | None
+    stage: str
+    attempt: int
+    revision: int
+    evidence: str
+    observed: tuple[str, str]
+
+
 @dataclass
 class SimulatedAgent:
     repo: Path
@@ -160,6 +197,15 @@ class SimulatedAgent:
     omit_commits: set[str] = field(default_factory=set)
     # The messages of the commits this agent and its earlier sessions made, in order.
     commits: list[str] = field(default_factory=list)
+    # The schema version of the evidence it writes: 1 is what an earlier release's skills wrote.
+    evidence_version: int = 2
+    # The file a `fail-outside` verification names as failing outside the item.
+    outside_file: str = FLAKY_TEST
+    # Apply attempts (item, attempt) and the files their worker repairs outside the item:
+    # an explicit list overrides the outside files of the failed verification.
+    repairs: dict[tuple[str, int], list[str]] = field(default_factory=dict)
+    # Whether each closing transition names its worker and the worker's transcript exists.
+    transcripts: bool = False
 
     def __post_init__(self) -> None:
         weakref.finalize(self, _end_process, self.session)
@@ -214,6 +260,7 @@ class SimulatedAgent:
             document = result.json()
             if document["runId"] is not None:
                 self.run_id, self.token = document["runId"], document["runToken"]
+                self.commit("start", document["commit"])
         return result
 
     def next(self) -> dict[str, Any]:
@@ -236,6 +283,7 @@ class SimulatedAgent:
         revision: int,
         evidence: str | None = None,
         observed: tuple[str, str] | None = None,
+        worker_ids: Sequence[str] = (),
     ) -> CliResult:
         target = ["--final"] if item_id is None else [item_id]
         arguments = [
@@ -259,7 +307,18 @@ class SimulatedAgent:
             arguments += ["--evidence", evidence]
         if observed is not None:
             arguments += ["--observed-model", observed[0], "--observed-effort", observed[1]]
+        for worker_id in worker_ids:
+            arguments += ["--worker-id", worker_id]
         return self.cli(*arguments)
+
+    @staticmethod
+    def worker_id(item_id: str | None, stage: str, attempt: int) -> str:
+        """The identifier the host would return for the delegation of one attempt."""
+        return f"{item_id or 'final'}-{stage}-{attempt}"
+
+    def place_transcript(self, worker_id: str) -> Path:
+        """Write the transcript of ``worker_id`` under the home directory the CLI sees."""
+        return write_calls(Path(os.environ["HOME"]), worker_id, list(TRANSCRIPT_CALLS))
 
     def pause(self) -> CliResult:
         return self.cli(
@@ -348,6 +407,38 @@ class SimulatedAgent:
             f"#### Scenario: Item {item_id} works\n- **WHEN** it is used\n- **THEN** it works\n"
         )
 
+    def _failed_outside(self, context: dict[str, Any]) -> list[str]:
+        """The files of the outside findings of the failed verification the context names."""
+        path = context.get("failedVerification")
+        if path is None:
+            return []
+        document = parse_evidence((self.repo / path).read_bytes(), path)
+        return document.outside_files()
+
+    def _repair(self, context: dict[str, Any]) -> list[str]:
+        """Repair files outside the item, as the apply worker does, and add a task for it."""
+        item_id = context["itemId"]
+        files = self.repairs.get((item_id, context["attempt"])) or self._failed_outside(context)
+        for relative in files:
+            path = self.repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(f"# repaired by item {item_id}\n")
+        tasks = self._change_dir(context["changeId"]) / "tasks.md"
+        if files and tasks.exists():
+            tasks.write_text(
+                tasks.read_text() + f"\n## Adaptive repair\n\n- [x] Repair {', '.join(files)}\n"
+            )
+        return files
+
+    def add_tasks(self, change_id: str, count: int = 2) -> None:
+        """The propose worker of an amended item adds tasks for the new work."""
+        tasks = self._change_dir(change_id) / "tasks.md"
+        added = "".join(
+            f"- [ ] 9.{number} Amended work {number}\n" for number in range(1, count + 1)
+        )
+        tasks.write_text(tasks.read_text() + "\n## 9. Amendment\n\n" + added)
+
     def _apply(self, item_id: str, change_id: str) -> None:
         tasks = self._change_dir(change_id) / "tasks.md"
         source = self.repo / "src" / f"item_{item_id}.txt"
@@ -388,10 +479,18 @@ class SimulatedAgent:
             "stage": stage,
             "attempt": context["attempt"],
             "outcome": outcome,
+            "schema_version": self.evidence_version,
         }
         if outcome != "passed":
             base["findings"] = [{"severity": "major", "message": f"{stage} {outcome} on purpose."}]
             base["summary"] = f"The {stage} stage {outcome}."
+        if behavior == "fail-outside":
+            base["findings"] = [outside_finding(self.outside_file)]
+            base["summary"] = f"A test of an earlier item fails: {self.outside_file}."
+        if stage == "apply" and self.evidence_version >= 2:
+            base["adaptiveRepairs"] = [
+                adaptive_repair(path) for path in context.get("repaired", [])
+            ]
         if stage != "verify":
             return evidence_document(**base)
         checks = self._run_checks(context["checks"])
@@ -419,19 +518,70 @@ class SimulatedAgent:
         stage = context["stage"]
         if item_id is None:
             report = self.repo / "sinsekvo" / "plans" / self.plan_id / "report.md"
-            report.write_text("# Final report\n\nEvery criterion was verified.\n")
+            report.write_text(
+                "# Final report\n\nEvery criterion was verified.\n\n## Deviations\n\n"
+                + self._deviations()
+            )
+        elif stage == "propose" and context.get("amended"):
+            self.add_tasks(change_id)
         elif stage == "propose":
             self._propose(item_id, change_id)
         elif stage == "apply":
+            if behavior == "repair":
+                context["repaired"] = self._repair(context)
             self._apply(item_id, change_id)
         elif stage == "archive":
             self._archive(change_id)
+
+    def _deviations(self) -> str:
+        """The amendments and adaptive repairs `status` records, as the report lists them."""
+        status = self.cli("status", self.plan_id, "--json")
+        assert status.returncode == 0, status.stderr
+        persisted = status.json()["persisted"]
+        lines = [
+            f"- Revision {approval['planRevision']} amended "
+            f"{', '.join(approval['amendedItems'])}: {approval['note']}\n"
+            for approval in persisted["approvals"]
+            if approval["amendedItems"]
+        ]
+        lines += [
+            f"- Item {repair['itemId']} repaired {', '.join(repair['files'])} "
+            f"in apply attempt {repair['attempt']}\n"
+            for repair in persisted["adaptiveRepairs"]["repairs"]
+        ]
+        return "".join(lines) or "None.\n"
 
     def approve(self) -> CliResult:
         validation = self.cli("plan", "validate", self.plan_id, "--json")
         assert validation.returncode == 0, validation.stdout + validation.stderr
         digest = validation.json()["digest"]["value"]
         return self.cli("plan", "approve", self.plan_id, "--digest", digest, "--json")
+
+    def amend(self, item_id: str, text: str, note: str) -> CliResult:
+        """The approved amendment: append ``text`` to the item's prompt, raise the revision,
+        validate, record the revision in metadata.json and approve with ``note``. Nothing else
+        in plan.md changes."""
+        plan = self.repo / "sinsekvo" / "plans" / self.plan_id / "plan.md"
+        lines = plan.read_bytes().split(b"\n")
+        heading = next(
+            index for index, line in enumerate(lines) if line.startswith(f"### {item_id} ".encode())
+        )
+        opening = lines.index(b"```text", heading)
+        closing = lines.index(b"```", opening + 1)
+        lines.insert(closing, text.encode())
+        revision = next(
+            index for index, line in enumerate(lines) if line.startswith(b"- Revision: ")
+        )
+        lines[revision] = f"- Revision: {int(lines[revision].split(b': ')[1]) + 1}".encode()
+        plan.write_bytes(b"\n".join(lines))
+        validation = self.cli("plan", "validate", self.plan_id, "--json")
+        assert validation.returncode == 0, validation.stdout + validation.stderr
+        digest = validation.json()["digest"]["value"]
+        recorded = self.cli("plan", "record", self.plan_id, "--activity", "proposal", "--json")
+        assert recorded.returncode == 0, recorded.stdout + recorded.stderr
+        return self.cli(
+            "plan", "approve", self.plan_id, "--digest", digest, "--note", note, "--json"
+        )
 
     def advance_to(self, item_id: str | None, stage: str, limit: int = 100) -> dict[str, Any]:
         """Perform stages until `run next` offers ``stage`` of ``item_id``; return that offer."""
@@ -451,6 +601,42 @@ class SimulatedAgent:
         started = self.transition(item_id, stage, "started", revision=offered["stateRevision"])
         assert started.returncode == 0, started.stderr
         return self.next()
+
+    def ready_to_close(self, item_id: str | None, stage: str) -> Closing:
+        """Advance to ``stage`` of ``item_id``, start it, do its work and write passing evidence."""
+        offered = self.advance_to(item_id, stage)
+        started = self.transition(item_id, stage, "started", revision=offered["stateRevision"])
+        assert started.returncode == 0, started.stderr
+        context = self.context(item_id)
+        self._do_work(context, "pass")
+        if stage == "verify":
+            context = {**context, "fingerprint": self.context(item_id)["fingerprint"]}
+        evidence = write_evidence(
+            self.repo,
+            self.plan_id,
+            Path(context["evidencePath"]).name,
+            self._evidence(context, "pass", "passed"),
+        )
+        return Closing(
+            item_id,
+            stage,
+            context["attempt"],
+            started.json()["stateRevision"],
+            evidence,
+            (offered["model"], offered["effort"]),
+        )
+
+    def close(self, closing: Closing, *worker_ids: str) -> CliResult:
+        """Send the passing transition of ``closing``, naming ``worker_ids``."""
+        return self.transition(
+            closing.item_id,
+            closing.stage,
+            "passed",
+            revision=closing.revision,
+            evidence=closing.evidence,
+            observed=closing.observed,
+            worker_ids=worker_ids,
+        )
 
     def step(self) -> Step:
         """Handle the stage `run next` offers; stop at the first refusal."""
@@ -472,7 +658,9 @@ class SimulatedAgent:
             revision = step.started.json()["stateRevision"]
         context = self.context(item_id)
         behavior = self.behavior(item_id, stage, context["attempt"])
-        outcome = {"fail": "failed", "block": "blocked"}.get(behavior, "passed")
+        outcome = {"fail": "failed", "block": "blocked", "fail-outside": "failed"}.get(
+            behavior, "passed"
+        )
         if behavior == "interrupt-before":
             return self._interrupt(step)
         if outcome == "passed":
@@ -492,8 +680,18 @@ class SimulatedAgent:
         if self.report_observed:
             model = MISMATCHED_MODEL if behavior == "mismatch" else offered["model"]
             observed = (model, offered["effort"])
+        worker_ids: tuple[str, ...] = ()
+        if self.transcripts:
+            worker_ids = (self.worker_id(item_id, stage, context["attempt"]),)
+            self.place_transcript(worker_ids[0])
         step.closed = self.transition(
-            item_id, stage, outcome, revision=revision, evidence=evidence, observed=observed
+            item_id,
+            stage,
+            outcome,
+            revision=revision,
+            evidence=evidence,
+            observed=observed,
+            worker_ids=worker_ids,
         )
         if step.closed.returncode == 0:
             self.commit(item_id or "final", step.closed.json()["commit"])

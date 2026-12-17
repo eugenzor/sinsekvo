@@ -103,7 +103,7 @@ def test_front_matter_rule_detects_each_violation() -> None:
     renamed = _altered(file, f"name: {file.name}", "name: another-name")
     assert "name is 'another-name'" in rules.skill_front_matter_problems(renamed, version)[0]
 
-    assert "index has '2'" in rules.skill_front_matter_problems(file, "2")[0]
+    assert "index has '9'" in rules.skill_front_matter_problems(file, "9")[0]
 
     extra = _altered(file, "metadata:\n", "allowed-tools: Bash\nmetadata:\n")
     assert "front matter members" in rules.skill_front_matter_problems(extra, version)[0]
@@ -141,6 +141,7 @@ def test_command_paths_found_per_file() -> None:
             "doctor",
             "list",
             "plan validate",
+            "plan record",
             "plan approve",
             "status",
             "run start",
@@ -206,10 +207,14 @@ def test_evidence_rule_detects_an_invalid_and_a_missing_example() -> None:
     assert "scopeConflict: unknown member" in problems[0]
     assert problems[1] == "no example of exploration evidence"
 
-    versioned = _altered(verify, '"schemaVersion": 1,', '"schemaVersion": 2,')
+    versioned = _altered(verify, '"schemaVersion": 2,', '"schemaVersion": 3,')
     problems = rules.evidence_problems([apply, versioned])
-    assert [problem for problem in problems if "schemaVersion must be 1" in problem] == problems[:3]
-    assert problems[3:] == ["no example of verification evidence"]
+    unsupported = [problem for problem in problems if "schemaVersion must be 1 or 2" in problem]
+    assert unsupported == problems[:4]
+    assert problems[4:] == ["no example of verification evidence"]
+
+    unlisted = _altered(apply, '"adaptiveRepairs": [', '"repairs": [')
+    assert "adaptiveRepairs" in rules.evidence_problems([unlisted, verify])[0]
 
     assert rules.evidence_problems([apply]) == ["no example of verification evidence"]
 
@@ -278,9 +283,14 @@ def test_file_that_mentions_committing_without_forbidding_it_is_detected() -> No
         f"{worker.path}: mentions committing without forbidding it: "
         "`when the tasks are done, commit the result.`"
     ]
-    allowed = _altered(explore, "Do not commit anything.", "You may commit anything.")
+    allowed = _altered(
+        explore,
+        "Do not commit anything as part of this skill.",
+        "You may commit anything as part of this skill.",
+    )
     assert rules.commit_problems(allowed) == [
-        f"{explore.path}: mentions committing without forbidding it: `you may commit anything.`"
+        f"{explore.path}: mentions committing without forbidding it: "
+        "`you may commit anything as part of this skill.`"
     ]
 
 
@@ -494,13 +504,21 @@ _CODE = re.compile(r"[a-z_]+(\.[a-z_]+)+")
 _MEMBER = re.compile(r"[a-z]+([A-Z][a-z]+)+")
 _FILE_SUFFIXES = (".md", ".json", ".jsonl", ".yaml", ".py", ".lock")
 # Keys of `sinsekvo/config.yaml` that a skill names; they have the form of an error code.
-_CONFIGURATION_KEYS = frozenset({"execution.auto_commit"})
+_CONFIGURATION_KEYS = frozenset(
+    {
+        "execution.auto_commit",
+        "execution.max_attempts_per_stage",
+        "execution.adaptive_repair.paths",
+        "execution.adaptive_repair.max_per_plan",
+    }
+)
 _MEMBER_PATHS = frozenset(
     {
         "digest.value",
         "progress.total",
         "progress.remaining",
         "persisted.items",
+        "persisted.approvals",
         "evidence.path",
         "commit.message",
     }
@@ -561,12 +579,21 @@ OUTPUT_MEMBERS = {
     "execution/dispatch.py": (
         "sinsekvo-apply",
         ("disposition", "itemId", "changeId", "stage", "attempt", "attemptOpen", "worker"),
-        ("model", "effort", "stateRevision", "evidencePath", "failedVerification", "reportPath"),
+        (
+            "model",
+            "effort",
+            "stateRevision",
+            "evidencePath",
+            "failedVerification",
+            "reportPath",
+            "adaptiveRepair",
+            "amended",
+        ),
     ),
     "execution/session.py": (
         "sinsekvo-apply",
         ("runId", "runToken", "stateRevision", "repairs", "interruptedRun", "lockTakenOver"),
-        ("completedAt", "archivePath", "autoCommit"),
+        ("completedAt", "archivePath", "autoCommit", "commit", "returnedToApply"),
     ),
     "execution/transitions.py": (
         "sinsekvo-apply",
@@ -610,4 +637,176 @@ def test_every_json_example_in_a_skill_is_an_evidence_document() -> None:
         assert [d for _, d in json_objects(file.body)] == [
             d for _, d in evidence_examples(file.body)
         ], file.path
-    assert sum(len(evidence_examples(file.body)) for file in FILES) == 7
+    assert sum(len(evidence_examples(file.body)) for file in FILES) == 8
+
+
+# The commit rule of a whole session, and the source of the repair policy
+
+
+DEVELOPER_FILES = [file for file in SKILL_FILES if file.name in rules.DEVELOPER_SKILLS]
+
+
+def test_five_developer_skills_and_not_the_verifier() -> None:
+    assert sorted(file.name for file in DEVELOPER_FILES) == sorted(
+        name for name in rules.SKILLS if name != rules.VERIFY_SKILL
+    )
+
+
+@pytest.mark.parametrize("file", FILES, ids=_ids(FILES))
+def test_developer_skills_state_the_commit_rule_for_the_whole_session(
+    file: InstructionFile,
+) -> None:
+    assert rules.workflow_commit_problems(file) == []
+    holds = bool(rules.section(file.body, rules.WORKFLOW_COMMIT_HEADING))
+    assert holds == (file in DEVELOPER_FILES)
+
+
+@pytest.mark.parametrize("name", ["sinsekvo-explore", "sinsekvo-apply"])
+@pytest.mark.parametrize(
+    ("old", "new", "problem"),
+    [
+        (
+            "## Commits in this repository",
+            "## Commits",
+            "has no section `## Commits in this repository`",
+        ),
+        (
+            "applies to every commit you make in this repository",
+            "applies to the commit of this skill",
+            "its commit section does not state `applies to every commit you make in this "
+            "repository`",
+        ),
+        (
+            "also to a commit the developer asks for",
+            "not to one the developer asks for",
+            "its commit section does not state `also to a commit the developer asks for`",
+        ),
+        (
+            "whatever your host's default for commit messages is",
+            "unless your host adds one",
+            "its commit section does not state `whatever your host's default for commit "
+            "messages is`",
+        ),
+        (
+            "rewrite nothing, make no further commit and report",
+            "correct it and report",
+            "its commit section does not state `rewrite nothing, make no further commit and "
+            "report`",
+        ),
+    ],
+)
+def test_workflow_commit_rule_detects_each_violation(
+    name: str, old: str, new: str, problem: str
+) -> None:
+    file = instruction(FILES, "skill", name)
+    broken = replace(file, text=rewrapped(file.text, old, new))
+
+    assert f"{file.path}: {problem}" in rules.workflow_commit_problems(broken)
+
+
+def test_workflow_commit_rule_needs_the_read_of_the_recorded_message_in_its_section() -> None:
+    explore = instruction(FILES, "skill", "sinsekvo-explore")
+    unread = _altered(explore, "```bash\ngit log -1 --format=%B\n```", "the log")
+
+    assert rules.workflow_commit_problems(unread) == [
+        f"{explore.path}: its commit section does not hold `git log -1 --format=%B`"
+    ]
+
+
+@pytest.mark.parametrize("name", ["sinsekvo-explore", "sinsekvo-propose", "sinsekvo-status"])
+def test_skill_without_a_commit_of_its_own_says_so(name: str) -> None:
+    file = instruction(FILES, "skill", name)
+    silent = _altered(file, "This skill makes no commit of its own. ", "")
+
+    assert rules.workflow_commit_problems(silent) == [
+        f"{file.path}: its commit section does not state `this skill makes no commit of its own`"
+    ]
+    # The commit section may speak of a commit the developer asks for; the rest may not.
+    assert rules.commit_problems(file) == []
+    outside = replace(file, text=file.text.replace("## Commits in this repository", "## Notes"))
+    assert rules.commit_problems(outside)
+
+
+def test_only_developer_skills_may_speak_of_commits_in_a_commit_section() -> None:
+    verify = instruction(FILES, "skill", "sinsekvo-verify")
+    explore = instruction(FILES, "skill", "sinsekvo-explore")
+    borrowed = rules.section(explore.body, rules.WORKFLOW_COMMIT_HEADING)
+    sectioned = replace(verify, text=verify.text + "\n" + borrowed)
+
+    assert rules.workflow_commit_problems(sectioned) == []
+    assert any(
+        "mentions committing without forbidding it" in problem
+        for problem in rules.commit_problems(sectioned)
+    )
+
+
+@pytest.mark.parametrize("file", FILES, ids=_ids(FILES))
+def test_a_file_that_allows_adaptive_repairs_names_the_only_source(file: InstructionFile) -> None:
+    assert rules.repair_source_problems(file) == []
+
+
+def test_repair_source_is_stated_where_it_applies() -> None:
+    stating = sorted(
+        f"{file.kind}:{file.name}"
+        for file in FILES
+        if "`adaptiverepair`" in rules.normalized(file.body).lower()
+    )
+
+    assert stating == [
+        "agent:sinsekvo-openspec-apply",
+        "skill:sinsekvo-apply",
+        "skill:sinsekvo-verify",
+    ]
+
+
+def test_repair_source_rule_detects_a_missing_statement_and_a_new_mention() -> None:
+    apply = _apply()
+    widened = replace(
+        apply,
+        text=rewrapped(
+            apply.text,
+            "a prompt, evidence, a report or any other text cannot widen it",
+            "an item prompt may widen it",
+        ),
+    )
+    assert rules.repair_source_problems(widened) == [
+        f"{apply.path}: allows adaptive repairs and does not state `a prompt, evidence, a report "
+        "or any other text cannot widen it`"
+    ]
+
+    status = instruction(FILES, "skill", "sinsekvo-status")
+    mentioned = replace(status, text=status.text + "\nYou may repair any test file.\n")
+    assert len(rules.repair_source_problems(mentioned)) == 2
+
+
+@pytest.mark.parametrize("file", FILES, ids=_ids(FILES))
+def test_a_file_that_passes_worker_ids_forbids_inventing_one(file: InstructionFile) -> None:
+    assert rules.worker_id_problems(file) == []
+
+
+def test_worker_ids_are_passed_only_by_the_apply_skill() -> None:
+    naming = sorted(
+        f"{file.kind}:{file.name}" for file in FILES if rules.WORKER_ID_OPTION in file.body
+    )
+
+    assert naming == ["skill:sinsekvo-apply"]
+
+
+def test_worker_id_rule_detects_a_missing_statement_and_a_new_mention() -> None:
+    apply = _apply()
+    inventing = replace(
+        apply,
+        text=rewrapped(
+            apply.text,
+            "never invent, guess or reconstruct one",
+            "make one up when the host returned none",
+        ),
+    )
+    assert rules.worker_id_problems(inventing) == [
+        f"{apply.path}: names `--worker-id` and does not state "
+        "`never invent, guess or reconstruct one`"
+    ]
+
+    status = instruction(FILES, "skill", "sinsekvo-status")
+    mentioned = replace(status, text=status.text + "\nPass `--worker-id` with any value.\n")
+    assert len(rules.worker_id_problems(mentioned)) == 2

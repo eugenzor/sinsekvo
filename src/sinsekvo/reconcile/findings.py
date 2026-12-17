@@ -33,6 +33,7 @@ ITEM_ARCHIVE_AMBIGUOUS: Final = "item.archive_ambiguous"
 ITEM_COMPLETION_CONTRADICTED: Final = "item.completion_contradicted"
 CHECKBOX_MISSING: Final = "plan.checkbox_missing"
 CHECKBOX_WITHOUT_COMPLETION: Final = "plan.checkbox_without_completion"
+STAGES_MISMATCH: Final = "plan.stages_mismatch"
 VERIFICATION_STALE: Final = "verification.stale"
 ACCEPTANCE_UNRECORDED: Final = "plan.acceptance_unrecorded"
 COMPLETION_RECORD_MISSING: Final = "metadata.completion_missing"
@@ -62,6 +63,7 @@ ALL_CODES: Final = frozenset(
         ITEM_COMPLETION_CONTRADICTED,
         CHECKBOX_MISSING,
         CHECKBOX_WITHOUT_COMPLETION,
+        STAGES_MISMATCH,
         VERIFICATION_STALE,
         ACCEPTANCE_UNRECORDED,
         COMPLETION_RECORD_MISSING,

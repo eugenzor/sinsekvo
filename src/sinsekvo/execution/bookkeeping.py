@@ -1,7 +1,8 @@
 """The bookkeeping steps that a transition and a recovery repair share.
 
-Completing an item, returning a stale verification to Verify and recording
-final acceptance each have exactly one implementation. ``run transition``
+Completing an item, returning a stale verification to Verify, returning an
+item with open tasks to Apply and recording final acceptance each have
+exactly one implementation. ``run transition``
 calls them when the worker reports, and recovery calls them again from the
 records after a crash, so both follow the same gate results and write order:
 intent, state, event, then ``plan.md`` or ``metadata.json``.
@@ -19,6 +20,7 @@ from sinsekvo.execution.completion import (
     write_final_intent,
 )
 from sinsekvo.execution.plan_access import Workspace
+from sinsekvo.execution.policy import enter_apply
 from sinsekvo.execution.provenance import observed
 from sinsekvo.persistence.events import TransitionType, new_transition
 from sinsekvo.persistence.lock import LockRecord
@@ -32,6 +34,7 @@ from sinsekvo.persistence.state import (
     ItemState,
     PlanState,
     StageName,
+    Usage,
     end_active_run,
     next_state,
     persist,
@@ -73,14 +76,20 @@ def close_attempt(
     *,
     observed_model: str | None = None,
     observed_effort: str | None = None,
+    usage: Usage | None = None,
 ) -> Attempt:
-    """Close the attempt ``number`` of ``stage`` with ``result``; unreported values are unknown."""
+    """Close the attempt ``number`` of ``stage`` with ``result``; unreported values are unknown.
+
+    ``usage`` is the collected usage of the attempt's workers; a recovery
+    closes an attempt without one.
+    """
     attempt = next(a for a in target.attempts if a.stage == stage and a.number == number)
     attempt.finished_at = format_timestamp(at)
     attempt.result = result
     attempt.reason = reason
     attempt.provenance.observed_model = observed(observed_model)
     attempt.provenance.observed_effort = observed(observed_effort)
+    attempt.usage = usage
     return attempt
 
 
@@ -102,6 +111,7 @@ def complete_item(
     data: dict[str, Any],
     observed_model: str | None = None,
     observed_effort: str | None = None,
+    usage: Usage | None = None,
 ) -> PlanState:
     """Record an archived item as completed: intent, state, event, then its checkbox."""
     write_completion_intent(
@@ -127,6 +137,7 @@ def complete_item(
         None,
         observed_model=observed_model,
         observed_effort=observed_effort,
+        usage=usage,
     ).evidence = evidence
     target.checkpoints["archive"] = Checkpoint(attempt=attempt, at=stamp, evidence=evidence)
     target.status = "completed"
@@ -162,6 +173,28 @@ def return_to_verify(
     return updated
 
 
+def return_to_apply(
+    paths: RuntimePaths, state: PlanState, item_id: str, at: datetime, data: dict[str, Any]
+) -> PlanState:
+    """Return an item at Verify to Apply in a new round, recording ``stage.returned``."""
+    updated = transition_of(
+        state,
+        "stage.returned",
+        at,
+        run_id=active_run_id(state),
+        item_id=item_id,
+        stage="verify",
+        data={"from": "verify", "to": "apply", **data},
+    )
+    target = updated.items[item_id]
+    enter_apply(target)
+    target.status = "running"
+    if updated.run is not None:
+        updated.status = "running"
+    persist(paths, updated)
+    return updated
+
+
 def accept_plan(
     workspace: Workspace,
     paths: RuntimePaths,
@@ -174,6 +207,7 @@ def accept_plan(
     data: dict[str, Any],
     observed_model: str | None = None,
     observed_effort: str | None = None,
+    usage: Usage | None = None,
 ) -> PlanState:
     """Record final acceptance: intent, state, ``plan.completed``, then the completion record."""
     write_final_intent(workspace, paths, state, evidence.model_dump(mode="json"), at)
@@ -197,6 +231,7 @@ def accept_plan(
         None,
         observed_model=observed_model,
         observed_effort=observed_effort,
+        usage=usage,
     ).evidence = evidence
     final.checkpoints["verify"] = Checkpoint(attempt=attempt, at=stamp, evidence=evidence)
     final.status = "completed"

@@ -20,7 +20,8 @@ TEXT_INVALID = sorted(name for name in INVALID if not name.startswith("encoding-
 
 
 def _with_line_ending(data: bytes, ending: bytes) -> bytes:
-    return data.replace(b"\n", ending)
+    """``data`` with every line ending, LF or CRLF, replaced by ``ending``."""
+    return data.replace(b"\r\n", b"\n").replace(b"\n", ending)
 
 
 def test_every_corpus_file_has_a_table_entry_and_every_entry_a_file() -> None:

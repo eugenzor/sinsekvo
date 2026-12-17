@@ -23,6 +23,16 @@ WRITING_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
 SKILL_FILE = "SKILL.md"
 
 _RUN_TOKEN = re.compile(r'"runToken"\s*:\s*"([^"]+)"')
+# The Agent tool's result names the worker's agent ID, which `run transition --worker-id` passes.
+_AGENT_ID = re.compile(r"agentId:\s*([A-Za-z0-9_-]+)")
+# The token counts of a model call, in the order input, output, cache write, cache read.
+_USAGE_MEMBERS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
+Counts = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -60,6 +70,23 @@ class Delegation:
     skills: list[str] = field(default_factory=list)
     skill_files: list[str] = field(default_factory=list)
     report: str = ""
+    agent_id: str | None = None
+    # The model and token counts of each model call of the worker, by message ID; a call that
+    # appears on several lines is counted once, with its last line.
+    calls: dict[str, tuple[str, Counts]] = field(default_factory=dict)
+
+    def usage(self) -> dict[str, Counts]:
+        """The token counts of the worker's model calls, summed per model."""
+        totals: dict[str, Counts] = {}
+        for model, counts in self.calls.values():
+            before = totals.get(model, (0, 0, 0, 0))
+            totals[model] = (
+                before[0] + counts[0],
+                before[1] + counts[1],
+                before[2] + counts[2],
+                before[3] + counts[3],
+            )
+        return totals
 
 
 @dataclass(frozen=True)
@@ -193,11 +220,24 @@ def summarize(lines: Iterable[str]) -> StreamSummary:
             model = message.get("model") if kind == "assistant" else None
             if delegation is not None and isinstance(model, str) and model not in delegation.models:
                 delegation.models.append(model)
+            if delegation is not None and isinstance(model, str):
+                _take_usage(message, model, delegation)
             for block in _blocks(message):
                 _take_block(block, actor, model, parent_id, calls, delegations, tokens, texts)
     return StreamSummary(
         session, tuple(calls), tuple(delegations.values()), result, frozenset(tokens), tuple(texts)
     )
+
+
+def _take_usage(message: Mapping[str, Any], model: str, delegation: Delegation) -> None:
+    """Record the token counts of one model call of a worker, if the message states them."""
+    identifier = message.get("id")
+    usage = message.get("usage")
+    if not isinstance(identifier, str) or not isinstance(usage, dict):
+        return
+    counts = [usage.get(member, 0) for member in _USAGE_MEMBERS]
+    if all(isinstance(count, int) and not isinstance(count, bool) for count in counts):
+        delegation.calls[identifier] = (model, (counts[0], counts[1], counts[2], counts[3]))
 
 
 def _take_block(
@@ -234,6 +274,8 @@ def _take_block(
         finished = delegations.get(str(block.get("tool_use_id", "")))
         if finished is not None and parent_id is None:
             finished.report = text
+            agent = _AGENT_ID.search(text)
+            finished.agent_id = agent.group(1) if agent else None
 
 
 def read_stream(path: Path) -> StreamSummary:

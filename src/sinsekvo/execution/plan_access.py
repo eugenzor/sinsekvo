@@ -51,18 +51,33 @@ class ValidPlan:
     result: ValidationResult
 
 
-def recorded_ownership(workspace: Workspace, plan_id: str) -> frozenset[str]:
-    """The change IDs the plan's runtime state records as owned; none without a state."""
+def recorded_state(workspace: Workspace, plan_id: str) -> PlanState | None:
+    """The plan's runtime state, read without changing anything; ``None`` before approval."""
     validate_plan_id(plan_id)
-    state = load_state(workspace.runtime(plan_id))
-    return frozenset() if state is None else state.owned_change_ids()
+    return load_state(workspace.runtime(plan_id))
+
+
+def version_1_approval(state: PlanState | None) -> str | None:
+    """The digest of the current approval when it was recorded under digest version 1."""
+    approval = None if state is None else state.approval
+    if approval is None or approval.digest_version != 1:
+        return None
+    return approval.digest
 
 
 def validate_with_state(workspace: Workspace, plan_id: str, state: PlanState | None) -> ValidPlan:
-    """Validate the plan with the ownership of ``state``; an invalid plan raises."""
+    """Validate the plan with the ownership and approval of ``state``; an invalid plan raises.
+
+    The digest is computed in the version of the current approval when that
+    approval still matches in it, and in the current version otherwise.
+    """
     owned = frozenset() if state is None else state.owned_change_ids()
     result = validate_plan(
-        workspace.layout, plan_id, openspec_dir=workspace.openspec_dir, owned_change_ids=owned
+        workspace.layout,
+        plan_id,
+        openspec_dir=workspace.openspec_dir,
+        owned_change_ids=owned,
+        version_1_approval=version_1_approval(state),
     )
     if result.document is None or result.digest is None:
         raise PlanInvalidError(result)

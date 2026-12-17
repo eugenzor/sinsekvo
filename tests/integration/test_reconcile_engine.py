@@ -83,6 +83,23 @@ def test_consistent_plan_has_no_findings(
     assert _item(report, "001").classification == "completed"
 
 
+def test_version_1_evidence_is_read_like_before(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    """Evidence an earlier release wrote still proves a completed and a verified item."""
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.evidence_version = 1
+    complete_through(agent, "001")
+    agent.advance_to("002", "archive")
+    evidence = initialized_repo / "sinsekvo/.runtime/demo/evidence/item-002-verify-1.json"
+    assert json.loads(evidence.read_text())["schemaVersion"] == 1
+
+    report = reconciled(initialized_repo)
+
+    assert report.findings == ()
+    assert _item(report, "001").classification == "completed"
+
+
 def test_action_per_finding(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
     agent = prepare(initialized_repo, fake_openspec)
     complete_through(agent, "001")

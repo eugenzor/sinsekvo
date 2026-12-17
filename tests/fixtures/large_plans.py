@@ -17,7 +17,6 @@ what makes driving a large plan slow. Each transition still advances the
 revision by one and has its own event, as the engine's transitions do.
 """
 
-import dataclasses
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -28,6 +27,7 @@ from sinsekvo.core.clock import format_timestamp
 from sinsekvo.execution.approval import approve_plan, item_definition_digest
 from sinsekvo.execution.bookkeeping import close_attempt
 from sinsekvo.execution.completion import (
+    completed_section,
     record_plan_completion,
     write_completion_intent,
     write_final_intent,
@@ -60,7 +60,7 @@ from sinsekvo.persistence.state import (
     load_state,
     save_state,
 )
-from sinsekvo.plans.completion import marker_update, write_marker
+from sinsekvo.plans.completion import marker_and_stages_update, write_marker_and_stages
 from sinsekvo.plans.models import PlanDocument, PlanItem
 from sinsekvo.verification.evidence import load_evidence
 from sinsekvo.verification.fingerprint import (
@@ -317,9 +317,55 @@ class _Assembly:
         return self.workspace.layout.relative(target)
 
     def tick_box(self, item_id: str) -> None:
-        updated = marker_update(self.document, item_id, checked=True)
-        write_marker(self.document, item_id, checked=True)
-        self.document = dataclasses.replace(self.document, source=updated)
+        """Check the item's box and insert its ``Stages`` section, as item completion does."""
+        section = completed_section(self.document, self.state, item_id)
+        assert section is not None
+        updated = marker_and_stages_update(self.document, item_id, section)
+        write_marker_and_stages(self.document, item_id, section)
+        self.document = _after_insertion(self.document, item_id, updated, section)
+
+
+def _after_insertion(
+    document: PlanDocument, item_id: str, updated: bytes, section: bytes
+) -> PlanDocument:
+    """The document after ``section`` was inserted at the end of ``item_id``, without a parse.
+
+    The completed item is checked and holds the section; every later item moves
+    by the inserted bytes and lines. A parse of each version would make building
+    a 300-item plan quadratic; ``run reconcile`` in the tests parses the result.
+    """
+    shift = len(section)
+    lines = section.count(b"\n") or section.count(b"\r")
+    items = []
+    at: int | None = None
+    for item in document.plan.items:
+        if item.id == item_id:
+            assert item.end_offset is not None
+            at = item.end_offset
+            items.append(
+                item.model_copy(
+                    update={
+                        "checked": True,
+                        "stages_range": (at, at + shift),
+                        "end_offset": at + shift,
+                    }
+                )
+            )
+        elif at is not None:
+            assert item.end_offset is not None
+            items.append(
+                item.model_copy(
+                    update={
+                        "line": item.line + lines,
+                        "marker_offset": item.marker_offset + shift,
+                        "end_offset": item.end_offset + shift,
+                    }
+                )
+            )
+        else:
+            items.append(item)
+    plan = document.plan.model_copy(update={"items": tuple(items)})
+    return PlanDocument(document.path, updated, plan)
 
 
 def _requirement(item_id: str) -> str:
@@ -521,7 +567,9 @@ def build_large_plan(
     assembly = _Assembly(workspace, paths, state, started_at, document)
     _start_run(assembly)
     for item in document.plan.items[:completed]:
-        _complete_item(assembly, item)
+        current = assembly.document.plan.item(item.id)
+        assert current is not None
+        _complete_item(assembly, current)
     if completed == items:
         _accept(assembly, plan_id)
     _end_run(assembly)

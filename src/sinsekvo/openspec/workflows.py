@@ -19,8 +19,14 @@ REQUIRED_SKILLS = (
     "openspec-apply-change",
     "openspec-archive-change",
 )
-# The archive skill merges specifications inline when this one is absent.
-OPTIONAL_SKILLS = ("openspec-sync-specs",)
+# What the workflow does without each optional skill.
+OPTIONAL_SKILL_FALLBACKS = {
+    "openspec-sync-specs": "archiving merges specifications inline without it",
+    "openspec-update-change": (
+        "the propose worker revises an existing change with `openspec-propose` without it"
+    ),
+}
+OPTIONAL_SKILLS = tuple(OPTIONAL_SKILL_FALLBACKS)
 SKILL_FILENAME = "SKILL.md"
 
 # Skill directories per provider, relative to the repository root (project

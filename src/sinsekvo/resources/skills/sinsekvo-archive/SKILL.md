@@ -2,7 +2,7 @@
 name: sinsekvo-archive
 description: Close a finished Sinsekvo initiative by running the sinsekvo archive command, which moves the completed plan with its proposal and report to the archive directory under sinsekvo, and by committing that move with the one-line message the command gives when the worktree holds nothing else. Use when the developer asks to archive or close a completed Sinsekvo plan, or invokes /sinsekvo:archive or $sinsekvo-archive. It never archives an unfinished plan and never touches OpenSpec archives.
 metadata:
-  version: "2"
+  version: "3"
 ---
 
 # Archive a finished initiative
@@ -28,7 +28,8 @@ git log -1 --format=%B
 - Run each as a command of its own, written plainly, without chaining and without shell
   variables.
 - The last three belong to step 5 and are run only when that step says so. Commit at no other
-  moment and in no other form, and do not push, tag or publish anything.
+  moment and in no other form, unless the developer asks for a commit (see "Commits in this
+  repository"), and do not push, tag or publish anything.
 - Do not move, copy, rename or delete the plan directory or any file in it yourself.
 - Do not complete items, run stages, start a run or approve anything in order to make a plan
   archivable. An unfinished plan is continued with the apply workflow, by the developer's choice.
@@ -104,3 +105,19 @@ another way to perform it.
 
 6. **Report.** Report `archivePath`, that the plan no longer appears in `sinsekvo list`, and
    whether the move was committed, with the message, or is left uncommitted and why.
+
+## Commits in this repository
+
+The rule of this section applies to every commit you make in this repository during the session:
+to the commit of step 5, and also to a commit the developer asks for, such as one of the changes
+step 3 found, whose message is the one line the developer gives. Every message has no
+`Co-Authored-By` trailer, no "Generated with" line and no other attribution of an AI, an agent or
+a tool, whatever your host's default for commit messages is. After every commit, read the recorded
+message with exactly this command:
+
+```bash
+git log -1 --format=%B
+```
+
+If it holds anything but the message, such as a trailer, rewrite nothing, make no further commit
+and report the given message and the recorded one.

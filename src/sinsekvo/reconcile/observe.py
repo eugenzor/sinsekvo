@@ -14,10 +14,10 @@ from pathlib import Path
 from sinsekvo.agents.router import CODEX_MODELS_MISSING
 from sinsekvo.core.identifiers import validate_plan_id
 from sinsekvo.errors import InvalidInputError, SinsekvoError
-from sinsekvo.execution.plan_access import Workspace
+from sinsekvo.execution.plan_access import Workspace, version_1_approval
 from sinsekvo.execution.provenance import ProvenanceSnapshot, current_snapshot
 from sinsekvo.openspec.inspect import active_changes, archived_changes
-from sinsekvo.persistence.events import LastEvent, last_event
+from sinsekvo.persistence.events import LastEvent, last_event, read_events
 from sinsekvo.persistence.intents import IntentRecord
 from sinsekvo.persistence.lock import LockState, Ownership, classify_owner, read_lock
 from sinsekvo.persistence.runtime import RuntimePaths
@@ -177,6 +177,32 @@ def _evidence_ownership(
     return frozenset(owned)
 
 
+def _earlier_approval(
+    paths: RuntimePaths, state: PlanState | None, metadata: PlanMetadata | None
+) -> str | None:
+    """The approval digest that may have been recorded under digest version 1.
+
+    With a state, its current approval. Without one, the last approval of the
+    event log, whose version the log does not record, or else a completion
+    record of version 1: comparing a version 2 value with a version 1 digest
+    never matches, so trying version 1 is safe.
+    """
+    if state is not None:
+        return version_1_approval(state)
+    try:
+        events = read_events(paths.events) if paths.events.is_file() else []
+    except (OSError, ValueError):
+        events = []
+    approved = [event for event in events if event.type == "plan.approved"]
+    if approved:
+        digest = approved[-1].data.get("digest")
+        return digest if isinstance(digest, str) else None
+    completion = None if metadata is None else metadata.completion
+    if completion is not None and completion.digest_version == 1:
+        return completion.digest
+    return None
+
+
 def observe(
     workspace: Workspace, plan_id: str, *, collisions: CollisionCache | None = None
 ) -> Observation:
@@ -209,6 +235,7 @@ def observe(
                 openspec_dir=workspace.openspec_dir,
                 owned_change_ids=owned,
                 collisions=collisions,
+                version_1_approval=_earlier_approval(paths, state, metadata),
             )
         except SinsekvoError as error:
             plan_error = error

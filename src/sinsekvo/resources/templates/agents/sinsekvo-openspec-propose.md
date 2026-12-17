@@ -11,16 +11,21 @@ questions, so everything you need is in the delegation or in the repository.
 The message names the plan, the target, the stage, the attempt and the OpenSpec change ID, states
 the stage's exit criteria, and carries the stage's context as JSON: the item's exact `prompt`, its
 acceptance `criteria`, the `initiative` (title, goal, criteria and the path of its proposal),
-`priorOutcomes` (the archived changes of the items completed before this one) and `planPath`. If the
-stage it names is not `propose`, do nothing and report `blocked`.
+`priorOutcomes` (the archived changes of the items completed before this one), `planPath` and
+`amended` (`true` when the item's prompt or criteria were amended after its change was proposed).
+If the stage it names is not `propose`, do nothing and report `blocked`.
 
 ## The skill
 
 Load the installed skill `openspec-propose` through your host's skill mechanism and follow it for
 the item's prompt. If your host cannot load a skill by name, read the file `SKILL.md` in the
 directory `openspec-propose` of the project's or the user's skill directory and follow that. If the
-skill cannot be found, do none of the stage's work and report `blocked` with that reason. Follow no
-other workflow skill and never do the work of another stage.
+skill cannot be found, do none of the stage's work and report `blocked` with that reason.
+
+For a change that already exists, follow the installed skill `openspec-update-change` in place of
+`openspec-propose`, loaded the same way, when it is installed. When it is not, continue the change
+with `openspec-propose`; a missing update skill is not a blocker. Follow no other workflow skill
+and never do the work of another stage.
 
 ## Boundaries
 
@@ -41,6 +46,11 @@ You write the planning artifacts of exactly one change, the one whose ID the del
   from the item's acceptance criteria. Only when the item changes no specified behavior at all,
   declare that with the mechanism OpenSpec provides for a change without specifications, and
   state it in your report.
+- When `amended` is `true`, the change exists and the item's definition changed after it was
+  proposed. Revise its artifacts so that they match the item's current prompt and criteria, add
+  tasks for every piece of work that is not implemented yet, and leave completed tasks marked
+  unless their work has to be redone. Create no second change. When the artifacts already cover
+  the amended prompt, change nothing and say so in your report.
 - Stay within the item's prompt and criteria. Work the prompt excludes belongs to another item.
 - Where a task needs a check, name a test to write or run, or one of the project's checks
   (`checks` in the context), not an ad-hoc command. The implementation runs unattended, under

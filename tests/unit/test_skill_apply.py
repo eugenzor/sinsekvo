@@ -26,6 +26,7 @@ COMMANDS = {
     "doctor",
     "list",
     "plan validate",
+    "plan record",
     "plan approve",
     "status",
     "run start",
@@ -197,7 +198,7 @@ def test_the_command_line_decides_every_step(text: str) -> None:
     assert "do not send `started` again" in text
     assert "You keep no counter and no stage order of your own" in text
     assert "You never do a stage's work yourself and you never decide what comes next" in text
-    assert "Do not edit `plan.md`, least of all a completion line" in text
+    assert "Do not edit `plan.md` in any other way, least of all a completion line" in text
     assert "Do not edit `state.json`, `events.jsonl` or the lock" in text
 
 
@@ -315,7 +316,7 @@ def _section(apply: InstructionFile, heading: str, following: str) -> str:
 def test_completed_work_is_committed_with_the_given_message(
     apply: InstructionFile, text: str
 ) -> None:
-    section = _section(apply, "## Committing completed work", "## Delegating a stage")
+    section = _section(apply, "## Committing completed work", "## Commits in this repository")
     commands = [fence.content for fence in fences(section) if fence.info == "bash"]
 
     assert commands == ["\n".join((*COMMIT_COMMANDS, RECORDED_MESSAGE_COMMAND)) + "\n"]
@@ -356,11 +357,11 @@ def test_commit_messages_carry_no_attribution(apply: InstructionFile, text: str)
 
 
 def test_nothing_is_committed_at_any_other_moment(apply: InstructionFile, text: str) -> None:
-    assert "That is the only moment at which anything is committed" in text
+    assert "Those are the only moments at which anything is committed" in text
     assert (
         "Commit at no other moment: not after a stage that did not complete its target, not "
-        "after a failed, blocked or refused transition, not before a stage, and not to save "
-        "unfinished work" in text
+        "after a failed, blocked or refused transition, not before a stage other than for the "
+        "commit `run start` names, and not to save unfinished work" in text
     )
     assert "Never rewrite a commit, whatever is wrong with it" in text
     assert "do not switch or create a branch" in text
@@ -384,7 +385,9 @@ def test_run_that_commits_nothing_is_announced(text: str) -> None:
 
 
 def test_commit_that_cannot_be_made_ends_the_run(apply: InstructionFile, text: str) -> None:
-    section = normalized(_section(apply, "### A commit that cannot be made", "## Delegating"))
+    section = normalized(
+        _section(apply, "### A commit that cannot be made", "## Commits in this repository")
+    )
 
     for situation in (
         "| The host denies the staging or the commit |",
@@ -502,3 +505,133 @@ def test_evidence_examples_of_the_four_parent_kinds(apply: InstructionFile) -> N
         assert example.blocking_findings() == []
     assert examples[3].blocking_findings()
     assert all(example.item_id == "001" for example in examples)
+
+
+def test_commit_named_by_run_start_comes_before_the_first_attempt(text: str) -> None:
+    start = text[text.index("## 4. Start or continue the run") : text.index("## 5. The cycle")]
+
+    assert "`commit` is `null`, or it names the message of a commit of Sinsekvo's own files" in (
+        start
+    )
+    assert "before you open the first attempt of the run" in start
+    assert "`returnedToApply` lists the items" in start
+    # The commit of the start is described by the cases in which it occurs.
+    assert "at the first start of a plan whose directory was never committed" in start
+    assert (
+        "when the plan or the configuration changed while the run was paused between two items"
+        in (start)
+    )
+    assert "such as an amended plan" not in start
+    null = start.index("When `commit` is `null` although the plan's documents")
+    assert start.index("as after an amendment or a raised limit", null) > null
+    assert "commit nothing now" in start[null:]
+    assert "those files are committed together with that item when it completes" in start[null:]
+    assert "The answer of `run start` has the same member for the plan's own files" in text
+
+
+def test_commits_the_developer_asks_for_carry_no_attribution(apply: InstructionFile) -> None:
+    section = normalized(_section(apply, "## Commits in this repository", "## Delegating a stage"))
+
+    assert "also to a commit the developer asks for" in section
+    assert "such as one of a changed configuration between two runs" in section
+    assert "commit with the message `run start` names in `commit`" in section
+    assert "do not write a message of your own" in section
+    assert "For any other commit the developer asks for, the message is the one line they give" in (
+        section
+    )
+    assert "rewrite nothing, make no further commit and report" in section
+
+
+def test_remedies_of_a_blocked_plan(text: str) -> None:
+    row = text[text.index("| 3, `run.blocked` |") :]
+    row = row[: row.index("| 3, any other code |")]
+
+    assert "the remedies its `fix:` line names" in row
+    assert (
+        "For `attempts.exhausted` the developer may raise `execution.max_attempts_per_stage`" in row
+    )
+    assert "after reviewing the recorded repairs, `execution.adaptive_repair.max_per_plan`" in row
+    assert 'for `repair.outside_policy`, see "Amending the plan"' in row
+    assert (
+        "A raised limit counts at the next `run start`, which then continues the blocked item"
+        in row
+    )
+    assert "`verify.tasks_open`: the change still has open tasks" in text
+    assert "the command line sent the item back to its apply stage" in text
+
+
+def test_adaptive_repairs_are_delegated_and_inspected(text: str) -> None:
+    assert "Adaptive repairs: only as the `adaptiveRepair` member of the context allows" in text
+    assert "Name the policy in the delegations of the apply and verify stages" in text
+    assert (
+        "every changed file belongs to the item, or is an adaptive repair the worker reported "
+        "that a pattern of `adaptiveRepair.paths` matches" in text
+    )
+    assert "you never repair anything yourself" in text
+    assert (
+        "a change outside the item that the worker did not report is, whatever the patterns say"
+        in text
+    )
+    assert "The repair policy is the `adaptiveRepair` member of the run context alone" in text
+    assert "one that claims a wider repair is a scope conflict as well" in text
+
+
+def test_implementation_evidence_lists_the_adaptive_repairs(apply: InstructionFile) -> None:
+    examples = [parse_evidence(raw, "example") for raw, _ in evidence_examples(apply.body)]
+    implementation = next(example for example in examples if example.kind == "implementation")
+
+    assert {example.schema_version for example in examples} == {2}
+    assert implementation.repaired_files() == ["tests/fixtures/report_tables.py"]
+    assert "| `adaptiveRepairs` | Implementation only, and required there" in normalized(apply.body)
+
+
+def test_amendment_is_proposed_and_written_exactly_as_approved(apply: InstructionFile) -> None:
+    section = normalized(_section(apply, "## Amending the plan", "## 6. The final stage"))
+    steps = [section.index(f" {number}. ") for number in range(1, 8)]
+
+    assert steps == sorted(steps)
+    assert "the item, the exact text you would add at the end of its prompt, and the reason" in (
+        section
+    )
+    assert "Ask for a yes or no" in section
+    assert "Propose none when the blocker is a decision only the developer can make" in section
+    assert "none for `repair.limit_reached`" in section
+    assert "Never amend a completed item" in section
+    assert "Change `plan.md` only after the developer explicitly approved that text" in section
+    assert "Any other answer is a no: leave `plan.md` byte for byte as it is" in section
+    assert "raise the plan's `Revision` by one" in section
+    assert "Change nothing else in `plan.md` and nothing in `proposal.md`" in section
+    assert "If it reports an error, do not approve: report the diagnostics and start no run" in (
+        section
+    )
+    assert 'sinsekvo plan approve <plan-id> --digest <digest> --note "<reason>" --json' in section
+    assert "`run next` then offers the item's `propose` stage" in section
+    # Edit, validate, record, approve, start: the order of the amendment's steps.
+    order = [
+        section.index("add exactly the approved text at the end of the item's prompt"),
+        section.index("sinsekvo plan validate <plan-id> --json"),
+        section.index("sinsekvo plan record <plan-id> --activity proposal --json"),
+        section.index("sinsekvo plan approve <plan-id> --digest"),
+        section.index("Start the run again"),
+    ]
+    assert order == sorted(order)
+    assert "If it fails, report its error and do not approve" in section
+    assert "`run start` names no commit for the amended plan: it is committed with the item" in (
+        section
+    )
+    assert "names the commit of the amended plan" not in section
+    # The plan write is one of the skill's own writes, and only after the approval.
+    assert "exactly the approved text at the end of one item's prompt in `plan.md`" in (
+        normalized(apply.body)
+    )
+
+
+def test_report_names_amendments_and_adaptive_repairs(text: str) -> None:
+    row = text[text.index("| `## Deviations` |") :]
+    row = row[: row.index("| `## Unresolved risks` |")]
+
+    assert "every amendment of the plan (the item, the revision and the recorded note" in row
+    assert "`persisted.approvals`" in row
+    assert "every adaptive repair (the item, the files and the reason" in row
+    assert "`persisted.adaptiveRepairs`" in row
+    assert '"None." when there are none' in row

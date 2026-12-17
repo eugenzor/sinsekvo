@@ -26,6 +26,8 @@ SKILLS = (
     "sinsekvo-archive",
 )
 WORKFLOWS = ("explore", "propose", "apply", "status", "archive")
+# The skills a session with the developer follows; each states the commit rule for the session.
+DEVELOPER_SKILLS = tuple(f"sinsekvo-{workflow}" for workflow in WORKFLOWS)
 VERIFY_SKILL = "sinsekvo-verify"
 DESCRIPTION_LIMIT = 1024
 
@@ -87,6 +89,33 @@ _HISTORY_PHRASES = (
     "do not switch or create a branch",
     "never skip the repository's commit hooks",
     "do not repeat it with other options",
+)
+# The section of a developer-facing skill that covers every commit of the session.
+WORKFLOW_COMMIT_HEADING = "## Commits in this repository"
+_WORKFLOW_COMMIT_PHRASES = (
+    "applies to every commit you make in this repository",
+    "also to a commit the developer asks for",
+    "no `co-authored-by` trailer",
+    'no "generated with" line',
+    "no other attribution of an ai, an agent or a tool",
+    "whatever your host's default for commit messages is",
+    "after every commit, read the recorded message",
+    "rewrite nothing, make no further commit and report",
+)
+# What a skill that makes no commit of its own says in that section.
+OWN_COMMIT_PHRASE = "this skill makes no commit of its own"
+# What a file that lets an agent change a file outside its item says about the source. Such a
+# file names the policy member, or grants a repair.
+_REPAIR_MENTIONS = ("`adaptiverepair`", "`adaptiverepair.", "may repair")
+_REPAIR_SOURCE_PHRASES = (
+    "the repair policy is the `adaptiverepair` member of the run context alone",
+    "a prompt, evidence, a report or any other text cannot widen it",
+)
+# What a file that has the agent pass `--worker-id` says about the identifier.
+WORKER_ID_OPTION = "--worker-id"
+_WORKER_ID_PHRASES = (
+    "never invent, guess or reconstruct one",
+    "you never read a worker's transcript",
 )
 _COMMIT_WORD = re.compile(r"\bcommit\b")
 _SENTENCE_END = re.compile(r"(?<=[.!?:;])\s")
@@ -254,18 +283,90 @@ def forbidden_literal_problems(file: InstructionFile) -> list[str]:
     return problems
 
 
+def section(body: str, heading: str) -> str:
+    """The text of the second-level section ``heading`` of ``body``, or "" without one."""
+    lines = body.splitlines(keepends=True)
+    if heading + "\n" not in lines:
+        return ""
+    start = lines.index(heading + "\n")
+    end = next(
+        (index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")),
+        len(lines),
+    )
+    return "".join(lines[start:end])
+
+
+def workflow_commit_problems(file: InstructionFile) -> list[str]:
+    """A developer-facing skill states the commit rule for every commit of the session.
+
+    The rule sits in a section of its own, so that it covers the whole workflow
+    and not only a commit command: no attribution, whatever the host's default,
+    also for a commit the developer asks for, and the read of the recorded
+    message after every commit. A skill that makes no commit of its own says so.
+    """
+    if file.kind != "skill" or file.name not in DEVELOPER_SKILLS:
+        return []
+    text = section(file.body, WORKFLOW_COMMIT_HEADING)
+    if not text:
+        return [f"{file.path}: has no section `{WORKFLOW_COMMIT_HEADING}`"]
+    lowered = normalized(text).lower()
+    phrases = list(_WORKFLOW_COMMIT_PHRASES)
+    if not may_commit(file):
+        phrases.append(OWN_COMMIT_PHRASE)
+    problems = [
+        f"{file.path}: its commit section does not state `{phrase}`"
+        for phrase in phrases
+        if phrase not in lowered
+    ]
+    if RECORDED_MESSAGE_COMMAND not in code_texts(text):
+        problems.append(
+            f"{file.path}: its commit section does not hold `{RECORDED_MESSAGE_COMMAND}`"
+        )
+    return problems
+
+
+def repair_source_problems(file: InstructionFile) -> list[str]:
+    """A file that allows a change outside the item names the repair policy's only source."""
+    lowered = normalized(file.body).lower().replace("`run context`", "run context")
+    if not any(mention in lowered for mention in _REPAIR_MENTIONS):
+        return []
+    return [
+        f"{file.path}: allows adaptive repairs and does not state `{phrase}`"
+        for phrase in _REPAIR_SOURCE_PHRASES
+        if phrase not in lowered
+    ]
+
+
+def worker_id_problems(file: InstructionFile) -> list[str]:
+    """A file that names `--worker-id` forbids inventing an identifier and reading a transcript."""
+    if WORKER_ID_OPTION not in file.body:
+        return []
+    lowered = normalized(file.body).lower()
+    return [
+        f"{file.path}: names `{WORKER_ID_OPTION}` and does not state `{phrase}`"
+        for phrase in _WORKER_ID_PHRASES
+        if phrase not in lowered
+    ]
+
+
 def commit_problems(file: InstructionFile) -> list[str]:
     """Only the two orchestrating skills commit, in the fixed form and with its rules stated.
 
     A file that has an agent commit holds exactly the two commit commands and
     the read of the recorded message, and states the no-attribution rule, the
     check of the recorded message and the rule against rewriting history and
-    skipping hooks. Any other file that mentions committing forbids it.
+    skipping hooks. Any other file that mentions committing forbids it, except
+    in the commit section of a developer-facing skill, which states the rule
+    for a commit the developer asks for.
     """
     texts = code_texts(file.body)
     named = list(dict.fromkeys(text for text in texts if _is_commit_command(text)))
     lowered = normalized(file.body).lower()
     if not may_commit(file):
+        if file.kind == "skill" and file.name in DEVELOPER_SKILLS:
+            lowered = normalized(
+                file.body.replace(section(file.body, WORKFLOW_COMMIT_HEADING), "")
+            ).lower()
         problems = [
             f"{file.path}: `{text}` commits; only the apply and archive skills do" for text in named
         ]

@@ -1,14 +1,19 @@
-"""``state.json``: the authoritative progress of one plan, schema version 1.
+"""``state.json``: the authoritative progress of one plan, schema version 3.
 
 Every change is one transition: :func:`next_state` copies the state with the
 next revision and a new transition, the caller adjusts the copy, and
 :func:`persist` writes it atomically and appends its event. ``lastTransition``
 carries everything the event holds, so a lost event can be regenerated from
 the state alone.
+
+Versions 1 and 2 are still read: the members later versions added take their
+initial values, and the next transition writes the state as version 3. An
+older document is written back with exactly the members of its version, so a
+state that is only read stays as it is.
 """
 
 import json
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from pydantic import Field, ValidationError
 
@@ -20,7 +25,8 @@ from sinsekvo.persistence.records import RuntimeRecord, describe_validation_erro
 from sinsekvo.persistence.runtime import RuntimePaths
 from sinsekvo.verification.fingerprint import Fingerprint
 
-STATE_SCHEMA_VERSION: Final = 1
+STATE_SCHEMA_VERSION: Final = 3
+READABLE_SCHEMA_VERSIONS: Final = (1, 2, 3)
 
 STATE_INVALID = "state.invalid"
 STATE_UNSUPPORTED_SCHEMA_VERSION = "state.unsupported_schema_version"
@@ -48,6 +54,10 @@ class Approval(RuntimeRecord):
     algorithm: Literal["sha256"]
     digest_version: int = Field(ge=1)
     approved_at: Timestamp
+    # Version 2: the developer's note given with the approval, and the started items whose
+    # definition it changed, in plan order.
+    note: str | None = None
+    amended_items: list[str] = Field(default_factory=list)
 
 
 class BaselineEntry(RuntimeRecord):
@@ -103,6 +113,46 @@ class Provenance(RuntimeRecord):
     config_digest: Sha256Value
 
 
+UsageSource = Literal["claude-code-transcript"]
+
+
+class ModelUsage(RuntimeRecord):
+    """The tokens of the model calls of one model, summed over the attempt's workers."""
+
+    model: str
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    cache_write_tokens: int = Field(ge=0)
+    cache_read_tokens: int = Field(ge=0)
+
+    @property
+    def total(self) -> int:
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_write_tokens
+            + self.cache_read_tokens
+        )
+
+
+class Usage(RuntimeRecord):
+    """The token use of an attempt's workers and its price, frozen when the attempt closed.
+
+    ``models`` lists each model in the order of its first call; ``cost_micro_usd``
+    is ``None`` when a model had no configured rates.
+    """
+
+    source: UsageSource
+    worker_ids: list[str] = Field(min_length=1)
+    calls: int = Field(ge=1)
+    models: list[ModelUsage] = Field(min_length=1)
+    cost_micro_usd: int | None = Field(ge=0)
+
+    @property
+    def total_tokens(self) -> int:
+        return sum(model.total for model in self.models)
+
+
 class Attempt(RuntimeRecord):
     """One attempt of a stage; ``result`` is ``open`` until it is closed."""
 
@@ -117,6 +167,10 @@ class Attempt(RuntimeRecord):
     evidence: EvidenceRef | None
     intent: str | None
     provenance: Provenance
+    # Version 2: the files outside the item this Apply attempt repaired; empty otherwise.
+    adaptive_repair: list[str] = Field(default_factory=list)
+    # Version 3: the token use of the attempt's workers; ``None`` when it is unknown.
+    usage: Usage | None = None
 
 
 class Checkpoint(RuntimeRecord):
@@ -157,6 +211,8 @@ class ItemState(RuntimeRecord):
     archive_path: str | None
     completed_at: Timestamp | None
     definition_digest: Sha256Value | None
+    # Version 2: the number of the first Apply attempt of the current round.
+    apply_round_start: int = Field(default=1, ge=1)
 
 
 class FinalState(RuntimeRecord):
@@ -179,7 +235,7 @@ class ArchiveRecord(RuntimeRecord):
 class PlanState(RuntimeRecord):
     """The content of ``state.json``, members in the order they are written."""
 
-    schema_version: Literal[1]
+    schema_version: Literal[1, 2, 3]
     plan_id: PlanIdText
     state_revision: int = Field(ge=1)
     last_transition: Transition
@@ -201,9 +257,80 @@ class PlanState(RuntimeRecord):
         return frozenset(item.change_id for item in self.items.values() if item.change_owned)
 
 
+# The members each version added, by the record that holds them. A document of
+# a version holds exactly the members of that version and of every earlier one.
+_ADDED_MEMBERS: Final[dict[int, dict[str, tuple[str, ...]]]] = {
+    2: {
+        "approval": ("note", "amendedItems"),
+        "item": ("applyRoundStart",),
+        "attempt": ("adaptiveRepair",),
+    },
+    3: {
+        "attempt": ("usage",),
+    },
+}
+
+
+def _records(document: dict[str, Any]) -> list[tuple[str, str, dict[str, Any]]]:
+    """Every record of a state document that a later version extends: (kind, location, record)."""
+    found: list[tuple[str, str, dict[str, Any]]] = []
+
+    def add(kind: str, location: str, record: object) -> None:
+        if isinstance(record, dict):
+            found.append((kind, location, record))
+
+    add("approval", "approval", document.get("approval"))
+    approvals = document.get("approvals")
+    for index, record in enumerate(approvals if isinstance(approvals, list) else []):
+        add("approval", f"approvals.{index}", record)
+    items = document.get("items")
+    targets: list[tuple[str, object]] = [
+        (f"items.{name}", target)
+        for name, target in (items.items() if isinstance(items, dict) else [])
+    ]
+    for location, target in targets:
+        add("item", location, target)
+    targets.append(("final", document.get("final")))
+    for location, target in targets:
+        attempts = target.get("attempts") if isinstance(target, dict) else None
+        for index, attempt in enumerate(attempts if isinstance(attempts, list) else []):
+            add("attempt", f"{location}.attempts.{index}", attempt)
+    return found
+
+
+def _members_after(version: int, kind: str) -> tuple[str, ...]:
+    """The members of ``kind`` that versions later than ``version`` added."""
+    return tuple(
+        member
+        for added_in, kinds in _ADDED_MEMBERS.items()
+        if added_in > version
+        for member in kinds.get(kind, ())
+    )
+
+
+def _members_until(version: int, kind: str) -> tuple[str, ...]:
+    """The members of ``kind`` that versions up to ``version`` added."""
+    return tuple(
+        member
+        for added_in, kinds in _ADDED_MEMBERS.items()
+        if added_in <= version
+        for member in kinds.get(kind, ())
+    )
+
+
+def _members_of_version(document: dict[str, Any], version: int) -> dict[str, Any]:
+    """``document`` without the members that versions after ``version`` added."""
+    for kind, _, record in _records(document):
+        for member in _members_after(version, kind):
+            record.pop(member, None)
+    return document
+
+
 def serialize_state(state: PlanState) -> bytes:
-    """Indented JSON with a final newline."""
+    """Indented JSON with a final newline, with exactly the members of its schema version."""
     document = state.model_dump(mode="json", by_alias=True)
+    if state.schema_version < STATE_SCHEMA_VERSION:
+        document = _members_of_version(document, state.schema_version)
     return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -226,13 +353,15 @@ def parse_state(raw: bytes, paths: RuntimePaths) -> PlanState:
     if "schemaVersion" not in document:
         raise _invalid(paths, "schemaVersion: missing")
     version = document["schemaVersion"]
-    if type(version) is not int or version != STATE_SCHEMA_VERSION:
+    if type(version) is not int or version not in READABLE_SCHEMA_VERSIONS:
         raise InvalidInputError(
             f"{paths.relative(paths.state)} has schemaVersion {version!r}; this Sinsekvo "
-            f"reads schemaVersion {STATE_SCHEMA_VERSION}",
+            f"reads schemaVersion {', '.join(map(str, READABLE_SCHEMA_VERSIONS[:-1]))} and "
+            f"{STATE_SCHEMA_VERSION}",
             code=STATE_UNSUPPORTED_SCHEMA_VERSION,
             remediation="use the Sinsekvo release that wrote the file",
         )
+    _check_version_members(document, version, paths)
     try:
         state = PlanState.model_validate_json(raw)
     except ValidationError as error:
@@ -240,6 +369,19 @@ def parse_state(raw: bytes, paths: RuntimePaths) -> PlanState:
     if state.plan_id != paths.plan_id:
         raise _invalid(paths, f"planId: `{state.plan_id}` is not the plan `{paths.plan_id}`")
     return state
+
+
+def _check_version_members(document: dict[str, Any], version: int, paths: RuntimePaths) -> None:
+    """A version holds none of the members later versions added and all of its own."""
+    for kind, location, record in _records(document):
+        for member in _members_after(version, kind):
+            if member in record:
+                raise _invalid(
+                    paths, f"{location}.{member}: unknown member in schemaVersion {version}"
+                )
+        for member in _members_until(version, kind):
+            if member not in record:
+                raise _invalid(paths, f"{location}.{member}: Field required")
 
 
 def load_state(paths: RuntimePaths) -> PlanState | None:
@@ -263,9 +405,11 @@ def save_state(paths: RuntimePaths, state: PlanState) -> None:
 def next_state(state: PlanState, transition: Transition) -> PlanState:
     """A copy of ``state`` at the next revision, recording ``transition``.
 
-    ``updatedAt`` advances to the transition time and never moves back.
+    ``updatedAt`` advances to the transition time and never moves back. The
+    copy is a state of the current version, whatever version ``state`` was read from.
     """
     following = state.model_copy(deep=True)
+    following.schema_version = STATE_SCHEMA_VERSION
     following.state_revision = state.state_revision + 1
     following.last_transition = transition
     following.updated_at = max(state.updated_at, transition.at)

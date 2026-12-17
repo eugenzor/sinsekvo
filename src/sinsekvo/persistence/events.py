@@ -31,6 +31,7 @@ TransitionType = Literal[
     "stage.passed",
     "stage.failed",
     "stage.blocked",
+    "stage.returned",
     "verification.stale",
     "item.completed",
     "plan.completed",

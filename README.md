@@ -22,7 +22,7 @@ Sinsekvo has two halves:
 
 The governing document is the
 [specification](https://github.com/eugenzor/sinsekvo/blob/main/docs/sinsekvo-specification-v0.5.md).
-Sinsekvo 0.1.0 implements its MVP; the
+Sinsekvo 0.2.0 implements its MVP; the
 [specification review](https://github.com/eugenzor/sinsekvo/blob/main/docs/spec-review.md)
 lists every deviation, and the
 [acceptance audit](https://github.com/eugenzor/sinsekvo/blob/main/docs/acceptance.md) maps each
@@ -139,7 +139,7 @@ wrappers give them the names below in Claude Code.
 | --- | --- | --- |
 | `/sinsekvo:explore` | `sinsekvo-explore` | Investigates the initiative and writes `exploration.md`: the problem, the current and target state, options, constraints, decisions and open questions. It changes no application code and creates no OpenSpec change. |
 | `/sinsekvo:propose` | `sinsekvo-propose` | Writes `proposal.md` and `plan.md`: ordered, independently verifiable items, each with a change ID, dependencies, acceptance criteria and one prompt. The plan must pass `sinsekvo plan validate <plan-id>`. Nothing is applied. |
-| `/sinsekvo:apply` | `sinsekvo-apply` | Approves the reviewed plan and drives it: for each item the workers explore, propose, apply, verify and archive its OpenSpec change, and the command line checks each step and ticks the item's box after the archive is confirmed. After the last item comes a final verification of the whole initiative. Each completed item and the accepted final result are committed with a one-line message the command line supplies, unless `execution.auto_commit` is `false` or the plan started with uncommitted changes. |
+| `/sinsekvo:apply` | `sinsekvo-apply` | Approves the reviewed plan and drives it: for each item the workers explore, propose, apply, verify and archive its OpenSpec change, and the command line checks each step and ticks the item's box after the archive is confirmed. After the last item comes a final verification of the whole initiative. Each completed item and the accepted final result are committed with a one-line message the command line supplies, unless `execution.auto_commit` is `false` or the plan started with uncommitted changes. A test of an earlier item that fails for a reason of its own is repaired within the repair policy (`execution.adaptive_repair`). When a stage stops on a remedy outside the item's scope, Apply proposes an amendment: the exact text to add to the item's prompt, written only after you approve it, then approved with a note; the item goes back to its Propose stage and continues. |
 | `/sinsekvo:status` | `sinsekvo-status` | Explains the progress of a plan from `sinsekvo status <plan-id>`: completed items, the current stage, blockers, drift and the next action. It changes nothing. |
 | `/sinsekvo:archive` | `sinsekvo-archive` | Moves a completed and accepted plan to `sinsekvo/archive/` with `sinsekvo archive <plan-id>` and commits the move when the worktree holds nothing else. OpenSpec's own archives are not touched. |
 
@@ -176,7 +176,7 @@ standard output; diagnostics go to standard error. No command asks for interacti
 | Command | Purpose |
 | --- | --- |
 | `sinsekvo plan validate <plan-id>` | Validate `plan.md` and print its approval digest. Writes nothing. |
-| `sinsekvo plan approve <plan-id> --digest <sha256>` | Approve the plan's current content; the digest must be the one `plan validate` printed. |
+| `sinsekvo plan approve <plan-id> --digest <sha256>` | Approve the plan's current content; the digest must be the one `plan validate` printed. `--note <text>` records the reason in one line, at most 500 characters. A started item whose title, criteria or prompt changed is amended: it returns to its Propose stage and keeps its attempts; a changed completed item is refused. With `--json`, `approval.amendedItems` names the amended items. |
 | `sinsekvo plan record <plan-id> --activity <activity>` | Record that an exploration or a proposal was written (`exploration` or `proposal`) in the plan's `metadata.json`. Used by the Explore and Propose skills. |
 
 ### Runs
@@ -186,15 +186,26 @@ type them; they are listed so you can follow what the agent does.
 
 | Command | Purpose |
 | --- | --- |
-| `sinsekvo run start <plan-id>` | Start or continue a run: preflight checks, approval check, reconciliation and the repository lock. Prints the run ID and, once, the run token. `--owner-pid` names the long-lived agent process the run belongs to; `--approve-baseline` accepts uncommitted changes present at the first start; `--acknowledge-provenance <digest>` accepts changed routing or skills; `--take-over-lock <lock-id>` confirms an ambiguous lock owner is gone. With `--json`, the member `autoCommit` says whether the agent commits the progress of this run: `true` when `execution.auto_commit` is `true` and the plan's first start found a clean worktree, `false` otherwise, `null` when no run was started. |
+| `sinsekvo run start <plan-id>` | Start or continue a run: preflight checks, approval check, reconciliation and the repository lock. Prints the run ID and, once, the run token. `--owner-pid` names the long-lived agent process the run belongs to; `--approve-baseline` accepts uncommitted changes present at the first start; `--acknowledge-provenance <digest>` accepts changed routing or skills; `--take-over-lock <lock-id>` confirms an ambiguous lock owner is gone. With `--json`, the member `autoCommit` says whether the agent commits the progress of this run: `true` when `execution.auto_commit` is `true` and the plan's first start found a clean worktree, `false` otherwise, `null` when no run was started; `commit` holds the message of a commit of Sinsekvo's own files (`Plan <plan-id> revision <n>` or `Update Sinsekvo configuration`) when they are the only uncommitted changes of a committed plan, otherwise `null`: at the first start of a plan whose directory was never committed, or when the plan or the configuration changed while the run was paused between items; beside the uncommitted work of an unfinished item they are committed with that item; `returnedToApply` lists the items whose failed verification continues at Apply. |
 | `sinsekvo run next <plan-id> --run-id <run-id>` | The next item and stage with its worker, model and effort, or a terminal disposition. |
-| `sinsekvo run context <plan-id> <item-id>` | The item's prompt, criteria, dependencies, change ID, earlier outcomes and evidence path; `--final` gives the context of the final verification. |
-| `sinsekvo run transition <plan-id> <item-id> --run-id <run-id> --run-token <token> --expected-revision <n> --stage <stage> --outcome <outcome>` | Record that a stage started, passed, failed or blocked (`--outcome` is `started`, `passed`, `failed` or `blocked`; `--stage` is `explore`, `propose`, `apply`, `verify` or `archive`). A finished stage names its `--evidence` file; `--observed-model` and `--observed-effort` record what the host reported. The archive stage's success completes the item and ticks its box. `--final` addresses the final verification. With `--json`, the member `commit` holds the one-line message of the commit the agent now makes when the transition completed an item or the plan and the plan is committed, otherwise `null`. |
+| `sinsekvo run context <plan-id> <item-id>` | The item's prompt, criteria, dependencies, change ID, earlier outcomes and evidence path, the repair policy with the item's recorded repairs (`adaptiveRepair`) and whether the item was amended (`amended`); `--final` gives the context of the final verification. |
+| `sinsekvo run transition <plan-id> <item-id> --run-id <run-id> --run-token <token> --expected-revision <n> --stage <stage> --outcome <outcome>` | Record that a stage started, passed, failed or blocked (`--outcome` is `started`, `passed`, `failed` or `blocked`; `--stage` is `explore`, `propose`, `apply`, `verify` or `archive`). A finished stage names its `--evidence` file; `--observed-model` and `--observed-effort` record what the host reported; `--worker-id <id>`, once per delegation of the attempt, names the worker whose token use is recorded with the attempt it closes. The archive stage's success completes the item, ticks its box and writes its `Stages` table. `--final` addresses the final verification. With `--json`, the member `commit` holds the one-line message of the commit the agent now makes when the transition completed an item or the plan and the plan is committed, otherwise `null`. |
 | `sinsekvo run heartbeat <plan-id> --run-id <run-id> --run-token <token>` | Refresh the heartbeat of the active run's lock. |
 | `sinsekvo run pause <plan-id> --run-id <run-id> --run-token <token>` | End the active run cooperatively; a later `run start` continues it. |
 | `sinsekvo run release <plan-id> --run-id <run-id> --run-token <token>` | End the active run and release the repository lock; progress is kept. |
 | `sinsekvo run reconcile <plan-id>` | Compare the plan's records with the repository and report each finding with its fixed action. Writes nothing. |
 | `sinsekvo run recover <plan-id>` | Carry out the safe repairs that `run reconcile` reports, such as a missing checkmark or a state rebuilt from complete evidence. With `--run-id` and `--run-token` it works for the active run; `--take-over-lock <lock-id>` confirms an ambiguous lock owner is gone. |
+
+Token use is recorded only for the attempt a transition closes and only when the transition names
+its workers with `--worker-id`. With the provider `claude-code`, the command line reads the
+transcript Claude Code keeps for that worker under `~/.claude/projects/` and sums the input,
+output, cache write and cache read tokens of its model calls, per model. It takes nothing else
+from the transcript. What is not counted: the orchestrating session itself, subagents that a worker
+starts on its own, and every worker under the provider `codex`, which records no usage that
+Sinsekvo can read. A Claude Code directory moved away from `~/.claude` (`CLAUDE_CONFIG_DIR`), a
+transcript that is missing or unreadable, or one in an unexpected format leaves the usage unknown:
+the transition is recorded exactly as without the option, and one diagnostic on standard error
+says so. `status` never reads a transcript.
 
 ## Exit codes
 
@@ -240,12 +251,31 @@ describes the structure, not the rules the command line checks in code.
 | `execution.allow_dirty_worktree` | `false` | Allow the first start with uncommitted changes outside the plan directory; they are recorded as the baseline (as `run start --approve-baseline` does once). |
 | `execution.archive_plan_automatically` | `false` | Archive the plan to `sinsekvo/archive/` as soon as its final verification passes. |
 | `execution.auto_commit` | `true` | Have the agent commit after every completed item, after the accepted final verification and after the plan is archived, each with a one-line message the command line supplies. A plan that started with uncommitted changes is never committed. |
+| `execution.adaptive_repair.paths` | `[tests/**, test/**, '**/__tests__/**', '**/*.test.*', '**/*.spec.*']` | Path patterns of the files outside an item that its Apply stage may repair when a check fails for a reason the item did not cause, such as a flaky test of an earlier item. `*` matches within one path segment, `**` any number of segments. A list replaces the defaults as a whole; an empty list turns adaptive repair off. Files under `sinsekvo/` and under the OpenSpec root are never repairable. |
+| `execution.adaptive_repair.max_per_plan` | `5` | Adaptive repairs a plan may record, counted as Apply attempts that repaired at least one file. A repair beyond the limit blocks the item. |
 | `verification.model` | `fable` | Model of the verify worker, for items and for the final verification. It never inherits the apply settings. |
 | `verification.effort` | `high` | Effort of the verify worker. |
 | `verification.item_checks` | `[]` | Checks run for every item, each an argument array such as `["uv", "run", "pytest"]`. |
 | `verification.final_checks` | `[]` | Checks run in the final verification. |
 | `codex.models.<stage>.model` | none | Codex model of a stage (`explore`, `propose`, `apply`, `verify`, `archive`). |
 | `codex.models.<stage>.effort` | none | Codex reasoning effort of a stage. |
+| `pricing` | `{}` | Rates per model in US dollars per million tokens, used to price the token use of each stage in the `Stages` table of a completed item. Each entry is a model identifier, exactly as the worker transcript names it, with the four rates `input`, `output`, `cache_write` and `cache_read`, each zero or greater. A model without an entry leaves the price empty. No rate is bundled, and changing a rate does not change the configuration digest, so it needs no acknowledgement at `run start`. |
+
+Adaptive repair is on by default. A project whose tests live elsewhere names its own patterns, and
+one that wants every change outside an item to stop the plan turns it off:
+
+```yaml
+execution:
+  adaptive_repair:
+    paths: ["spec/**", "**/*_test.go"]
+    max_per_plan: 3
+```
+
+```yaml
+execution:
+  adaptive_repair:
+    paths: []
+```
 
 Model names are passed to the host as written: an alias such as `opus` or a full model ID. Claude
 Code's efforts are `low`, `medium`, `high`, `xhigh` and `max`. Empty check lists do not waive
@@ -271,6 +301,18 @@ codex:
     archive: {model: <codex-model>, effort: <effort>}
 ```
 
+`pricing` holds the rates you choose; Sinsekvo ships none, because published prices change. The
+values below are placeholders, not real prices:
+
+```yaml
+pricing:
+  claude-example-model: {input: 1.0, output: 5.0, cache_write: 1.25, cache_read: 0.1}
+```
+
+A model is matched exactly: an entry for `claude-example-model` does not price
+`claude-example-model-20260101`. The price of a stage attempt is computed when it closes and kept
+with it, so a later change of the rates changes no recorded price.
+
 ## Interruption and continuation
 
 A run can stop at any point: the session hits its context limit, a permission is denied, the
@@ -278,8 +320,9 @@ machine restarts. Sinsekvo is built so that this loses no verified work and neve
 
 - **Records.** Each plan's progress lives in `sinsekvo/.runtime/<plan-id>/`: `state.json`, written
   atomically, the append-only `events.jsonl`, the evidence files the workers wrote and an intent
-  record before every step that changes the repository. `plan.md` changes only in the one byte of
-  an item's completion box.
+  record before every step that changes the repository. The command line changes `plan.md` only
+  in the one byte of an item's completion box; the agent changes it only for an amendment you
+  approved.
 - **Continuing.** Invoke Apply again. `run start` reconciles the records with the repository first:
   it finishes interrupted bookkeeping (a missing checkmark, an unrecorded archive), offers the
   interrupted stage again with the same change ID, and keeps the attempt counts. Completed items
@@ -289,10 +332,23 @@ machine restarts. Sinsekvo is built so that this loses no verified work and neve
   process is gone is taken over automatically; a lock whose owner cannot be determined is taken
   over only when you confirm its ID with `--take-over-lock`. A lock is never removed because of its
   age.
+- **Blocked items.** `run start` continues a blocked item when its cause may be retried. A raised
+  `execution.max_attempts_per_stage` or `execution.adaptive_repair.max_per_plan` continues the
+  item it stopped at the next start. A failed verification resumes at Apply in a new round: Apply
+  attempts count per round, Verify attempts across rounds. Otherwise the start refuses with
+  `run.blocked` and names the remedies.
 - **Changed plans.** Editing approved content (a prompt, title, criterion or the goal) stops the
   run with exit code 6 until the plan is approved again. Completed items cannot be changed;
-  corrections are new items. Changed routing or skills after a run started need
-  `--acknowledge-provenance`.
+  corrections are new items. A started item whose definition changed returns to its Propose stage
+  when the new revision is approved, and its OpenSpec change is brought in line there. Changed
+  routing or skills after a run started need `--acknowledge-provenance`.
+- **Commits at the start.** `run start` names a commit of Sinsekvo's own files only when nothing
+  else is uncommitted: `Plan <plan-id> revision 1` at the first start of a plan whose directory
+  was never committed, and `Plan <plan-id> revision <n>` or `Update Sinsekvo configuration` when
+  the plan or the configuration changed while the run was paused between two items. An amended
+  plan or a raised limit beside the uncommitted work of a blocked item names no commit; it is
+  committed with that item when the item completes. Commit such a file yourself before invoking
+  Apply to keep it apart.
 - **Checking.** `sinsekvo status <plan-id>` and `sinsekvo run reconcile <plan-id>` show what the
   records say, what the repository shows and what the next Apply will do, without writing anything.
 
@@ -390,6 +446,17 @@ records every deviation from the specification with its reason. The ones you can
   as well, under the later item's message (DEV-31).
 - A commit stages everything Git does not ignore, including files a check generated; such files
   belong in `.gitignore` (DEV-31).
+- The apply worker may change files outside its item: a test of an earlier item that fails for a
+  reason of its own is repaired when a pattern of `execution.adaptive_repair.paths` matches the
+  file, up to `execution.adaptive_repair.max_per_plan` times per plan. Each repair is recorded,
+  reviewed by the verifier and named in the report; `paths: []` turns it off (DEV-33).
+- A completed item gains a `#### Stages` table in `plan.md`, written by the command line with
+  its checkbox, although the specification allows only the checkbox character to change (DEV-34).
+  There is no table for a plan approved under digest version 1, for an item whose last line has
+  no line ending, or for the final verification. Durations are wall-clock time. A table you edit
+  is rewritten from the records by `run recover` or `run start`; a table you delete stays deleted.
+  Tokens and prices are read only from Claude Code transcripts, when the apply skill passes the
+  worker's identifier; a stage without them shows empty cells.
 
 **Verification and reports**
 

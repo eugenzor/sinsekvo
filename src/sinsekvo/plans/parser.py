@@ -21,6 +21,7 @@ GOAL = "Goal"
 CRITERIA = "Acceptance criteria"
 ITEMS = "Items"
 PROMPT = "Prompt"
+STAGES = "Stages"
 PLAN_ID = "Plan ID"
 SCHEMA_VERSION = "Schema version"
 REVISION = "Revision"
@@ -29,7 +30,9 @@ DEPENDS_ON = "Depends on"
 NO_DEPENDENCIES = "none"
 
 _SECTIONS = (GOAL, CRITERIA, ITEMS)
-_SUBSECTIONS = (CRITERIA, PROMPT)
+# ``Stages`` is written by the command line when an item completes; see ``_stages_range``.
+_SUBSECTIONS = (CRITERIA, PROMPT, STAGES)
+_REQUIRED_SUBSECTIONS = (CRITERIA, PROMPT)
 _METADATA_LABELS = (PLAN_ID, SCHEMA_VERSION, REVISION)
 _FIELD_LABELS = (CHANGE_ID, DEPENDS_ON)
 
@@ -91,6 +94,10 @@ class ItemOutline:
     depends_on: Dependencies | None
     criteria: tuple[str, ...]
     prompt: str | None
+    # The byte range of the item's ``Stages`` section, start inclusive, end exclusive.
+    stages_range: tuple[int, int] | None = None
+    # The offset after the line ending of the item's last non-blank line.
+    end_offset: int | None = None
 
 
 @dataclass(frozen=True)
@@ -563,7 +570,17 @@ class _OutlineParser:
                 )
 
         known = self._arrange(subsections, _SUBSECTIONS, _SUBSECTION_CODES)
-        for subsection in _SUBSECTIONS:
+        stages_range = None
+        if STAGES in known:
+            stages_range = self._stages_range(known[STAGES])
+            if checked is False:
+                self._collector.error(
+                    codes.ITEM_STAGES_UNCHECKED,
+                    f"{name} holds a `#### {STAGES}` section but its box is not checked; "
+                    "Sinsekvo writes that section when the item completes",
+                    known[STAGES].line,
+                )
+        for subsection in _REQUIRED_SUBSECTIONS:
             if subsection not in known:
                 self._collector.error(
                     codes.ITEM_SECTION_MISSING,
@@ -585,7 +602,32 @@ class _OutlineParser:
                 else ()
             ),
             prompt=self._prompt(known[PROMPT]) if PROMPT in known else None,
+            stages_range=stages_range,
+            end_offset=self._end_offset(part),
         )
+
+    def _end_offset(self, part: _Part) -> int:
+        """The offset just after the line ending of the last non-blank line of ``part``."""
+        source = self._source
+        last = part.end_line - 1
+        while last > part.heading.line and source.line_is_blank(last):
+            last -= 1
+        return source.line_start(last + 1)
+
+    def _stages_range(self, section: _Part) -> tuple[int, int]:
+        """The bytes of a ``Stages`` section; its content is located, never interpreted.
+
+        The range starts at the empty line directly above the heading, when there
+        is one, otherwise at the heading line, and ends after the line ending of
+        the section's last non-blank line.
+        """
+        source = self._source
+        heading = section.heading.line
+        first = heading - 1 if heading > 0 and source.line_is_blank(heading - 1) else heading
+        last = section.end_line - 1
+        while last > heading and source.line_is_blank(last):
+            last -= 1
+        return source.line_start(first), source.line_start(last + 1)
 
     def _item_heading(self, part: _Part) -> tuple[str | None, str | None]:
         item_id, separator, title = part.heading.text.partition(_HEADING_SEPARATOR)

@@ -2,7 +2,7 @@
 name: sinsekvo-status
 description: Explain where a Sinsekvo plan stands (revision and approval, completed items, current stage, blockers, archived OpenSpec changes and the next action) from the output of the sinsekvo status command. Use when the developer asks about the progress or state of a Sinsekvo plan, or invokes /sinsekvo:status or $sinsekvo-status. It is read-only and starts, repairs or approves nothing.
 metadata:
-  version: "1"
+  version: "3"
 ---
 
 # Explain the status of a plan
@@ -52,7 +52,7 @@ another way to perform it.
    | `planRevision`, `approvedRevision` | The revision in `plan.md` and the revision that was approved. When `approvedDigest` and `currentDigest` differ, the plan changed after its approval and must be reviewed and approved again. |
    | `progress` | Completed items of the total. An item counts only when its change was verified and archived. |
    | `items` | Each item with its `status` (`pending`, `running`, `blocked`, `completed`) and the `stage` it is in (`explore`, `propose`, `apply`, `verify`, `archive`, `done`). |
-   | `persisted` | The recorded state in full: the attempts of every stage with their workers, requested and observed models and results, the final verification under `final`, and the active run. |
+   | `persisted` | The recorded state in full: the attempts of every stage with their workers, requested and observed models and results, the final verification under `final`, the figures of each stage under `stages` of every item and of `final` (attempts, models, effort, `tokens`, `costMicroUsd`, start and duration; `null` where nothing was recorded, and `tokensComplete` or `costComplete` false when an attempt lacks it), the active run, every approval under `approvals` with its note and the items it amended, and the plan's adaptive repairs under `adaptiveRepairs` with the limit. |
    | `blockers` | What stopped the plan: the target, the stage, a code and a message. |
    | `archivedChanges` | The OpenSpec archive of every completed item. |
    | `completedAt`, `archivePath` | When the initiative was accepted, and where the plan was archived. |
@@ -79,3 +79,18 @@ another way to perform it.
 
 5. **Stop.** You may say what the next action is and which workflow performs it. Do not perform
    it, even when it looks trivial.
+
+## Commits in this repository
+
+This skill makes no commit of its own. The rule of this section applies to every commit you make
+in this repository during the session, and so also to a commit the developer asks for: its message
+is the one line the developer gives, with no `Co-Authored-By` trailer, no "Generated with" line and
+no other attribution of an AI, an agent or a tool, whatever your host's default for commit messages
+is. After every commit, read the recorded message with exactly this command:
+
+```bash
+git log -1 --format=%B
+```
+
+If it holds anything but that line, such as a trailer, rewrite nothing, make no further commit and
+report the given message and the recorded one.

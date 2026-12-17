@@ -17,7 +17,7 @@ from sinsekvo.config import default_config_bytes
 from sinsekvo.resources import read_resource_bytes
 from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
 from tests.fixtures.distributions import REPOSITORY, sdist_path, wheel_path
-from tests.fixtures.release import SKILL_VERSIONS
+from tests.fixtures.release import AGENT_VERSIONS, SKILL_VERSIONS
 from tests.fixtures.schemas import rendered
 
 TEMPLATE = "sinsekvo/resources/templates/config.yaml"
@@ -125,7 +125,7 @@ def test_bundle_of_the_unpacked_wheel_lists_the_skills_and_wrappers(
     assert Path(loaded["file"]).is_relative_to(unpacked)
     assert loaded["skills"] == [[skill, SKILL_VERSIONS[skill], ["SKILL.md"]] for skill in SKILLS]
     assert loaded["commands"] == list(WORKFLOWS)
-    assert [version for _, version in loaded["agents"]] == ["2"] * 5
+    assert dict(loaded["agents"]) == AGENT_VERSIONS
 
 
 @pytest.mark.packaging
@@ -163,7 +163,7 @@ def test_wheel_contains_no_tests_or_repository_files(distributions: Path) -> Non
     with _wheel(distributions) as wheel:
         top_level = {name.split("/")[0] for name in wheel.namelist()}
 
-    assert top_level == {"sinsekvo", "sinsekvo-0.1.0.dist-info"}
+    assert top_level == {"sinsekvo", "sinsekvo-0.2.0.dist-info"}
 
 
 @pytest.mark.packaging
@@ -242,7 +242,7 @@ def test_wheel_metadata_is_complete(distributions: Path) -> None:
     metadata = _metadata(distributions)
 
     assert metadata["Name"] == "sinsekvo"
-    assert metadata["Version"] == "0.1.0"
+    assert metadata["Version"] == "0.2.0"
     assert metadata["Summary"]
     assert metadata["Description-Content-Type"] == "text/markdown"
     assert metadata.get_payload() == (REPOSITORY / "README.md").read_text(encoding="utf-8")
@@ -326,7 +326,7 @@ def test_wheel_built_from_the_sdist_holds_the_package_and_nothing_else(
     expected = _source_files()
     with _wheel(distributions) as wheel:
         names = wheel.namelist()
-        package = {n: wheel.read(n) for n in names if not n.startswith("sinsekvo-0.1.0.dist-info/")}
+        package = {n: wheel.read(n) for n in names if not n.startswith("sinsekvo-0.2.0.dist-info/")}
 
     assert sorted(package) == sorted(expected)
     assert package == expected

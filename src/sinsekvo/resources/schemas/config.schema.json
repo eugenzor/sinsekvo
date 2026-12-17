@@ -1,5 +1,29 @@
 {
   "$defs": {
+    "AdaptiveRepairSettings": {
+      "additionalProperties": false,
+      "description": "Which files outside an item may be repaired, and how many repairs a plan may have.",
+      "properties": {
+        "max_per_plan": {
+          "minimum": 1,
+          "title": "Max Per Plan",
+          "type": "integer"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "paths",
+        "max_per_plan"
+      ],
+      "title": "AdaptiveRepairSettings",
+      "type": "object"
+    },
     "AgentSettings": {
       "additionalProperties": false,
       "properties": {
@@ -74,6 +98,9 @@
     "ExecutionSettings": {
       "additionalProperties": false,
       "properties": {
+        "adaptive_repair": {
+          "$ref": "#/$defs/AdaptiveRepairSettings"
+        },
         "allow_dirty_worktree": {
           "title": "Allow Dirty Worktree",
           "type": "boolean"
@@ -101,7 +128,8 @@
         "stop_on_failure",
         "allow_dirty_worktree",
         "archive_plan_automatically",
-        "auto_commit"
+        "auto_commit",
+        "adaptive_repair"
       ],
       "title": "ExecutionSettings",
       "type": "object"
@@ -163,6 +191,40 @@
         "models"
       ],
       "title": "OpenSpecSettings",
+      "type": "object"
+    },
+    "PriceRates": {
+      "additionalProperties": false,
+      "description": "The rates of one model in US dollars per million tokens, each zero or greater.",
+      "properties": {
+        "cache_read": {
+          "minimum": 0,
+          "title": "Cache Read",
+          "type": "number"
+        },
+        "cache_write": {
+          "minimum": 0,
+          "title": "Cache Write",
+          "type": "number"
+        },
+        "input": {
+          "minimum": 0,
+          "title": "Input",
+          "type": "number"
+        },
+        "output": {
+          "minimum": 0,
+          "title": "Output",
+          "type": "number"
+        }
+      },
+      "required": [
+        "input",
+        "output",
+        "cache_write",
+        "cache_read"
+      ],
+      "title": "PriceRates",
       "type": "object"
     },
     "StageModel": {
@@ -264,6 +326,13 @@
     },
     "openspec": {
       "$ref": "#/$defs/OpenSpecSettings"
+    },
+    "pricing": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PriceRates"
+      },
+      "title": "Pricing",
+      "type": "object"
     },
     "schema_version": {
       "const": 1,

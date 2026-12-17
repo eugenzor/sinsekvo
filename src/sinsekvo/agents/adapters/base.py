@@ -1,12 +1,13 @@
 """What every agent adapter provides: its managed directories, paths and renderers."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Literal
 
 from sinsekvo.agents.router import StageRoute
+from sinsekvo.agents.usage import UsageReading
 from sinsekvo.installer.bundle import AgentTemplate, AssetKind
 
 Restart = Literal["not-needed", "if-not-detected", "required"]
@@ -55,6 +56,14 @@ class Adapter(ABC):
         prefix = PurePosixPath(directory).parts
         parts = PurePosixPath(path).parts
         return len(parts) > len(prefix) and parts[: len(prefix)] == prefix
+
+    def worker_usage(self, home: Path, worker_ids: Sequence[str]) -> UsageReading:
+        """The summed token use of the named workers; unknown unless the host records it.
+
+        ``home`` is the user's home directory. A host adapter that can read
+        usage overrides this; it reads nothing for an identifier it rejects.
+        """
+        return UsageReading.unknown(f"the agent host `{self.name}` records no usage to read")
 
     @abstractmethod
     def render_agent(self, template: AgentTemplate, route: StageRoute) -> bytes:

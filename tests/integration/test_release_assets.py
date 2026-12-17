@@ -10,7 +10,7 @@ from tests.fixtures.bundle_rules import SKILLS, WORKFLOWS
 from tests.fixtures.cli import run_cli
 from tests.fixtures.engine import events_of, state_of
 from tests.fixtures.fake import FakeOpenSpec
-from tests.fixtures.release import SKILL_VERSIONS
+from tests.fixtures.release import AGENT_VERSIONS, SKILL_VERSIONS
 from tests.fixtures.repos import install_required_skills, snapshot_tree
 
 WORKERS = (
@@ -60,7 +60,7 @@ def test_init_installs_the_release_and_doctor_reports_it_current(
         [
             *(("skill", skill, SKILL_VERSIONS[skill]) for skill in SKILLS),
             *(("command", workflow, "1") for workflow in WORKFLOWS),
-            *(("agent", worker, "2") for worker in WORKERS),
+            *(("agent", worker, AGENT_VERSIONS[worker]) for worker in WORKERS),
         ]
     )
     restart = {advice["adapter"]: advice["restart"] for advice in init.json()["sessionRestart"]}
@@ -101,7 +101,7 @@ def test_manifest_records_every_asset_of_the_release(initialized_repo: Path) -> 
     assert recorded == {
         **{("skill", skill): SKILL_VERSIONS[skill] for skill in SKILLS},
         **{("command", workflow): "1" for workflow in WORKFLOWS},
-        **{("agent", worker): "2" for worker in WORKERS},
+        **{("agent", worker): AGENT_VERSIONS[worker] for worker in WORKERS},
     }
 
 

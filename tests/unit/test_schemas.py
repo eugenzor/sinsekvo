@@ -69,6 +69,14 @@ def _required_version_member(schema: dict[str, Any]) -> str:
     return "schema_version" if "schema_version" in schema["properties"] else "schemaVersion"
 
 
+# The documents whose current release reads more than one schema version.
+READ_VERSIONS = {"state": [1, 2, 3], "evidence": [1, 2]}
+
+
+def _versions(member: dict[str, Any]) -> list[int]:
+    return [member["const"]] if "const" in member else sorted(member["enum"])
+
+
 def test_each_schema_requires_its_version_member() -> None:
     for kind in KINDS:
         document = _document(kind)
@@ -81,7 +89,7 @@ def test_each_schema_requires_its_version_member() -> None:
         for schema in members:
             version = _required_version_member(schema)
             assert version in schema["required"], kind
-            assert schema["properties"][version]["const"] == 1, kind
+            assert _versions(schema["properties"][version]) == READ_VERSIONS.get(kind, [1]), kind
 
 
 def test_comparison_fails_for_a_model_with_an_added_member() -> None:

@@ -11,9 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.agent import SimulatedAgent, Step, configure, prepare
+from tests.fixtures.agent import (
+    GitLog,
+    SimulatedAgent,
+    Step,
+    configure,
+    configure_checks,
+    prepare,
+)
 from tests.fixtures.cli import CliResult, run_cli
-from tests.fixtures.engine import commit_all, state_of
+from tests.fixtures.engine import commit_all, git, state_of, write_demo_plan
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plans import ItemSpec, chained_items
 
@@ -93,6 +100,7 @@ def test_approved_dirty_baseline_is_not_committed_at_any_start(
 
     assert later.returncode == 0, later.stderr
     assert (later.json()["resumed"], later.json()["autoCommit"]) == (True, False)
+    assert later.json()["commit"] is None
 
 
 def test_configured_dirty_baseline_is_not_committed(
@@ -121,9 +129,14 @@ def test_run_start_without_a_run_reports_null(
         None,
         None,
     )
+    assert completed["commit"] is None
     _archive(initialized_repo)
     archived = agent.start().json()
-    assert (archived["status"], archived["autoCommit"]) == ("archived", None)
+    assert (archived["status"], archived["autoCommit"], archived["commit"]) == (
+        "archived",
+        None,
+        None,
+    )
 
 
 @pytest.mark.parametrize(("enabled", "line"), [(True, "on"), (False, "off")])
@@ -323,3 +336,127 @@ def test_records_are_the_same_with_and_without_announced_commits(
         text = (_runtime(initialized_repo) / name).read_text()
         assert "commit" not in text.lower()
         assert all(commit["message"] not in text for commit in announced)
+
+
+# The commit of Sinsekvo's own files at run start
+
+
+def _paused_between_items(repo: Path, fake: FakeOpenSpec, log_dir: Path) -> SimulatedAgent:
+    """Item 001 completed and committed, item 002 not yet started, the run paused."""
+    agent = prepare(repo, fake)
+    agent.git_log = GitLog(log_dir)
+    agent.advance_to("002", "explore")
+    assert agent.pause().returncode == 0
+    assert git(repo, "status", "--porcelain") == ""
+    return agent
+
+
+def _acknowledged_start(agent: SimulatedAgent) -> CliResult:
+    refused = agent.start()
+    assert refused.json()["error"]["code"] == "provenance.changed"
+    digest = refused.json()["error"]["remediation"].split("--acknowledge-provenance ")[1]
+    return agent.start("--acknowledge-provenance", digest.split("`")[0])
+
+
+def test_raised_attempt_limit_is_committed_before_the_first_stage(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _paused_between_items(initialized_repo, fake_openspec, tmp_path)
+    configure(initialized_repo, execution={"max_attempts_per_stage": 4})
+
+    started = _acknowledged_start(agent)
+
+    assert started.returncode == 0, started.stderr
+    assert started.json()["commit"] == {"message": "Update Sinsekvo configuration"}
+    assert agent.commits[-1] == "Update Sinsekvo configuration"
+    assert git(initialized_repo, "status", "--porcelain") == ""
+    assert agent.git_log is not None
+    assert set(agent.git_log.subcommands()) <= {"rev-parse", "status", "ls-files"}
+
+
+def test_revised_plan_is_committed_with_its_revision(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _paused_between_items(initialized_repo, fake_openspec, tmp_path)
+    plan = initialized_repo / "sinsekvo" / "plans" / "demo" / "plan.md"
+    plan.write_bytes(plan.read_bytes().replace(b"- Revision: 1", b"- Revision: 2"))
+    assert agent.approve().returncode == 0
+
+    started = agent.start()
+
+    assert started.json()["commit"] == {"message": "Plan demo revision 2"}
+    assert git(initialized_repo, "log", "-1", "--format=%B") == "Plan demo revision 2\n\n"
+
+
+def test_item_work_in_progress_names_no_commit(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.advance_to("001", "verify")
+    assert agent.pause().returncode == 0
+    configure(initialized_repo, execution={"max_attempts_per_stage": 4})
+
+    started = _acknowledged_start(agent)
+
+    assert started.returncode == 0, started.stderr
+    assert started.json()["commit"] is None
+
+
+def test_nothing_uncommitted_names_no_commit(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    agent = _paused_between_items(initialized_repo, fake_openspec, tmp_path)
+
+    assert agent.start().json()["commit"] is None
+
+
+def test_plan_that_is_not_committed_names_no_commit(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    configure(initialized_repo, execution={"auto_commit": False})
+    agent = prepare(initialized_repo, fake_openspec, start=False)
+    plan = initialized_repo / "sinsekvo" / "plans" / "demo" / "plan.md"
+    plan.write_bytes(plan.read_bytes().replace(b"- Revision: 1", b"- Revision: 2"))
+    assert agent.approve().returncode == 0
+
+    assert agent.start().json()["commit"] is None
+
+
+def test_first_start_of_a_plan_that_was_never_committed(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, tmp_path: Path
+) -> None:
+    configure_checks(initialized_repo)
+    commit_all(initialized_repo)
+    directory = write_demo_plan(initialized_repo).parent
+    (directory / "proposal.md").write_text("# Proposal\n\nThe demo initiative.\n")
+    agent = SimulatedAgent(initialized_repo, fake_openspec, in_process=True)
+    assert agent.approve().returncode == 0
+    head = git(initialized_repo, "rev-parse", "HEAD")
+    agent.git_log = GitLog(tmp_path)
+
+    started = agent.start()
+
+    assert started.returncode == 0, started.stderr
+    assert started.json()["commit"] == {"message": "Plan demo revision 1"}
+    assert agent.commits == ["Plan demo revision 1"]
+    committed = git(initialized_repo, "show", "--name-only", "--format=", "HEAD").split()
+    assert {"sinsekvo/plans/demo/plan.md", "sinsekvo/plans/demo/proposal.md"} <= set(committed)
+    assert git(initialized_repo, "rev-parse", "HEAD~1") == head
+    assert git(initialized_repo, "status", "--porcelain") == ""
+    assert set(agent.git_log.subcommands()) <= {"rev-parse", "status", "ls-files"}
+
+
+def test_uncommitted_configuration_at_the_first_start_is_refused(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec, start=False)
+    head = git(initialized_repo, "rev-parse", "HEAD")
+    configure(initialized_repo, execution={"max_attempts_per_stage": 4})
+
+    refused = agent.start()
+
+    assert refused.returncode == 3, refused.stderr
+    assert refused.json()["error"]["code"] == "worktree.dirty"
+    assert state_of(initialized_repo)["run"] is None
+    assert agent.commits == []
+    assert git(initialized_repo, "rev-parse", "HEAD") == head

@@ -56,9 +56,18 @@ def test_first_approval_creates_the_runtime_store(initialized_repo: Path) -> Non
     )
     assert document["stateRevision"] == 1
     approval = document["approval"]
-    assert set(approval) == {"planRevision", "digest", "algorithm", "digestVersion", "approvedAt"}
+    assert set(approval) == {
+        "planRevision",
+        "digest",
+        "algorithm",
+        "digestVersion",
+        "approvedAt",
+        "note",
+        "amendedItems",
+    }
     assert (approval["planRevision"], approval["digest"]) == (1, digest)
-    assert (approval["algorithm"], approval["digestVersion"]) == ("sha256", 1)
+    assert (approval["note"], approval["amendedItems"]) == (None, [])
+    assert (approval["algorithm"], approval["digestVersion"]) == ("sha256", 2)
     runtime = initialized_repo / RUNTIME
     assert sorted(path.name for path in runtime.iterdir()) == [
         "events.jsonl",
@@ -538,3 +547,308 @@ def test_empty_runtime_directory_allows_the_first_approval(initialized_repo: Pat
 
     assert result.returncode == 0, result.stderr
     assert (result.json()["changed"], result.json()["stateRevision"]) == (True, 1)
+
+
+# Amendments of started items
+
+
+def _blocked_at_verify(repo: Path, fake: FakeOpenSpec) -> SimulatedAgent:
+    agent = prepare(repo, fake)
+    agent.script[("001", "verify", 1)] = "fail"
+    agent.script[("001", "verify", 2)] = "fail"
+    assert agent.drive().next["code"] == "attempts.exhausted"
+    assert agent.release().returncode == 0
+    return agent
+
+
+def test_amended_item_blocked_at_verify_returns_to_propose(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _blocked_at_verify(initialized_repo, fake_openspec)
+    before = state_of(initialized_repo)["items"]["001"]["attempts"]
+    note = "Fix the flaky stub of item 031 inside item 033"
+
+    result = agent.amend("001", "Also repair the flaky stub.", note)
+
+    assert result.returncode == 0, result.stderr
+    approval = result.json()["approval"]
+    assert (approval["note"], approval["amendedItems"], approval["planRevision"]) == (
+        note,
+        ["001"],
+        2,
+    )
+    state = state_of(initialized_repo)
+    item = state["items"]["001"]
+    assert (item["status"], item["stage"], item["blocker"], item["verification"]) == (
+        "running",
+        "propose",
+        None,
+        None,
+    )
+    assert item["attempts"] == before
+    assert state["approvals"][-1] == approval
+    event = events_of(initialized_repo)[-1]
+    assert (event["type"], event["data"]["note"], event["data"]["amendedItems"]) == (
+        "plan.approved",
+        note,
+        ["001"],
+    )
+
+
+def test_amended_item_with_an_open_apply_attempt(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.open("001", "apply")
+    assert agent.pause().returncode == 0
+
+    assert agent.amend("001", "Also log it.", "Widen item 001").returncode == 0
+
+    item = state_of(initialized_repo)["items"]["001"]
+    assert (item["status"], item["stage"]) == ("running", "propose")
+    last = item["attempts"][-1]
+    assert (last["stage"], last["result"], last["reason"]) == (
+        "apply",
+        "interrupted",
+        "plan.amended",
+    )
+
+
+def test_amended_item_at_explore_keeps_its_stage(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.open("001", "explore")
+    assert agent.pause().returncode == 0
+    recorded = state_of(initialized_repo)["items"]["001"]["definitionDigest"]
+
+    result = agent.amend("001", "Also explore the logs.", "Widen item 001")
+
+    assert result.json()["approval"]["amendedItems"] == ["001"]
+    item = state_of(initialized_repo)["items"]["001"]
+    assert (item["stage"], item["attempts"][-1]["result"]) == ("explore", "open")
+    assert item["definitionDigest"] not in (None, recorded)
+    # Its change was never proposed, so there is nothing to bring in line: the context does not
+    # name it as amended, now or at its first Propose.
+    assert agent.context("001")["amended"] is False
+    assert agent.start().returncode == 0
+    agent.advance_to("001", "propose")
+    assert agent.context("001")["amended"] is False
+
+
+def test_appended_item_amends_no_started_item(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _blocked_at_verify(initialized_repo, fake_openspec)
+    items = [*chained_items(3), ItemSpec("004", "sv-demo-004-step", depends_on=("003",))]
+    write_demo_plan(initialized_repo, items, revision=2)
+
+    result = approve(initialized_repo)
+
+    assert result["approval"]["amendedItems"] == []
+    item = state_of(initialized_repo)["items"]["001"]
+    assert (item["status"], item["stage"], item["blocker"]["code"]) == (
+        "blocked",
+        "verify",
+        "attempts.exhausted",
+    )
+    assert agent.start().json()["returnedToApply"] == ["001"]
+
+
+def test_item_started_under_an_earlier_release_is_not_amended(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.open("001", "apply")
+    assert agent.pause().returncode == 0
+
+    def forget(state: PlanState) -> None:
+        state.items["001"].definition_digest = None
+
+    edit_state(initialized_repo, "demo", forget)
+    plan = initialized_repo / "sinsekvo/plans/demo/plan.md"
+    plan.write_bytes(plan.read_bytes().replace(b"Implement step 1.", b"Implement step 1 well."))
+    plan.write_bytes(plan.read_bytes().replace(b"- Revision: 1", b"- Revision: 2"))
+
+    result = approve(initialized_repo)
+
+    assert result["approval"]["amendedItems"] == []
+    item = state_of(initialized_repo)["items"]["001"]
+    assert item["definitionDigest"] is not None
+    assert (item["stage"], item["attempts"][-1]["result"]) == ("apply", "open")
+
+
+def test_changed_completed_item_is_still_refused(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    complete_through(agent, "001")
+    assert agent.pause().returncode == 0
+
+    result = agent.amend("001", "Also something else.", "Change a completed item")
+
+    assert result.returncode == 2
+    assert result.json()["error"]["code"] == "approval.completed_item_changed"
+
+
+# Notes
+
+
+def test_note_is_recorded_with_the_approval(initialized_repo: Path) -> None:
+    write_demo_plan(initialized_repo)
+    note = "Widen item 033 to repair the stub of item 031"
+
+    result = run_cli(
+        "plan",
+        "approve",
+        "demo",
+        "--digest",
+        digest_of(initialized_repo),
+        "--note",
+        note,
+        "--json",
+        cwd=initialized_repo,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.json()["approval"]["note"] == note
+    assert state_of(initialized_repo)["approval"]["note"] == note
+    assert events_of(initialized_repo)[-1]["data"]["note"] == note
+
+
+@pytest.mark.parametrize("note", ["", "   ", "two\nlines", "x" * 501])
+def test_unusable_note_writes_nothing(initialized_repo: Path, note: str) -> None:
+    write_demo_plan(initialized_repo)
+    before = snapshot_tree(initialized_repo)
+
+    result = run_cli(
+        "plan",
+        "approve",
+        "demo",
+        "--digest",
+        digest_of(initialized_repo),
+        "--note",
+        note,
+        "--json",
+        cwd=initialized_repo,
+    )
+
+    assert result.returncode == 2
+    assert result.json()["error"]["code"] == "approval.note_invalid"
+    assert snapshot_tree(initialized_repo) == before
+
+
+def test_note_with_an_unchanged_approval_changes_nothing(initialized_repo: Path) -> None:
+    write_demo_plan(initialized_repo)
+    approve(initialized_repo)
+    before = content_snapshot(initialized_repo / RUNTIME)
+
+    result = run_cli(
+        "plan",
+        "approve",
+        "demo",
+        "--digest",
+        digest_of(initialized_repo),
+        "--note",
+        "Approve again",
+        "--json",
+        cwd=initialized_repo,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.json()["changed"] is False
+    assert content_snapshot(initialized_repo / RUNTIME) == before
+
+
+# Propose after an amendment
+
+
+def test_amended_item_proposes_again_and_returns_to_apply(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _blocked_at_verify(initialized_repo, fake_openspec)
+    assert agent.amend("001", "Also repair the stub.", "Widen item 001").returncode == 0
+    assert agent.start().returncode == 0
+    offered = agent.next()
+    assert (offered["stage"], offered["attempt"], offered["attemptOpen"]) == ("propose", 2, False)
+
+    started = agent.transition("001", "propose", "started", revision=offered["stateRevision"])
+
+    assert started.returncode == 0, started.stderr
+    assert "collision" not in started.stderr
+    assert agent.context("001")["amended"] is True
+    agent.step()
+    item = state_of(initialized_repo)["items"]["001"]
+    assert (item["status"], item["stage"]) == ("running", "apply")
+    applies = [a["number"] for a in item["attempts"] if a["stage"] == "apply"]
+    assert item["applyRoundStart"] == max(applies) + 1
+    assert agent.context("001")["amended"] is False
+    tasks = initialized_repo / "openspec/changes/sv-demo-001-step/tasks.md"
+    assert "- [ ] 9.1 Amended work 1" in tasks.read_text()
+
+
+def test_further_approval_keeps_the_amendment_until_propose_passed(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = _blocked_at_verify(initialized_repo, fake_openspec)
+    assert agent.amend("001", "Also repair the stub.", "Widen item 001").returncode == 0
+
+    # Revision 3 changes only the pending item 003.
+    further = agent.amend("003", "Also document step 3.", "Clarify item 003")
+
+    assert further.returncode == 0, further.stderr
+    assert further.json()["approval"]["amendedItems"] == []
+    assert agent.context("001")["amended"] is True
+    assert agent.start().returncode == 0
+    offered = agent.next()
+    assert (offered["itemId"], offered["stage"]) == ("001", "propose")
+    started = agent.transition("001", "propose", "started", revision=offered["stateRevision"])
+    assert started.returncode == 0, started.stderr
+    assert agent.context("001")["amended"] is True
+    agent.step()
+    item = state_of(initialized_repo)["items"]["001"]
+    assert item["stage"] == "apply"
+    assert agent.context("001")["amended"] is False
+
+
+def test_item_amended_a_second_time(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = _blocked_at_verify(initialized_repo, fake_openspec)
+    assert agent.amend("001", "Also repair the stub.", "Widen item 001").returncode == 0
+    assert agent.start().returncode == 0
+    agent.advance_to("001", "apply")
+    assert agent.context("001")["amended"] is False
+    assert agent.pause().returncode == 0
+
+    result = agent.amend("001", "Also log the repair.", "Widen item 001 again")
+
+    assert result.json()["approval"]["amendedItems"] == ["001"]
+    assert state_of(initialized_repo)["items"]["001"]["stage"] == "propose"
+    assert agent.context("001")["amended"] is True
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_amendment_without_the_approval_of_the_passed_propose(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec, named: bool
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.advance_to("001", "apply")
+    assert agent.pause().returncode == 0
+
+    def unanchor(state: PlanState) -> None:
+        for attempt in state.items["001"].attempts:
+            if attempt.stage == "propose":
+                attempt.approval_digest = DIGEST
+        if named:
+            state.approvals[0].amended_items = ["001"]
+
+    edit_state(initialized_repo, "demo", unanchor)
+
+    # No recorded approval is the anchor, so every recorded approval counts.
+    assert agent.context("001")["amended"] is named
+
+
+def test_item_that_was_never_amended(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.advance_to("001", "propose")
+
+    assert agent.context("001")["amended"] is False

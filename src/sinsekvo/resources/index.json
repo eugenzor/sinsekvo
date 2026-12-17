@@ -3,42 +3,42 @@
   "skills": [
     {
       "name": "sinsekvo-explore",
-      "version": "1",
+      "version": "2",
       "files": [
         "SKILL.md"
       ]
     },
     {
       "name": "sinsekvo-propose",
-      "version": "1",
+      "version": "2",
       "files": [
         "SKILL.md"
       ]
     },
     {
       "name": "sinsekvo-apply",
-      "version": "2",
+      "version": "5",
       "files": [
         "SKILL.md"
       ]
     },
     {
       "name": "sinsekvo-verify",
-      "version": "1",
+      "version": "2",
       "files": [
         "SKILL.md"
       ]
     },
     {
       "name": "sinsekvo-status",
-      "version": "1",
+      "version": "3",
       "files": [
         "SKILL.md"
       ]
     },
     {
       "name": "sinsekvo-archive",
-      "version": "2",
+      "version": "3",
       "files": [
         "SKILL.md"
       ]
@@ -54,13 +54,13 @@
     {
       "name": "sinsekvo-openspec-propose",
       "stage": "propose",
-      "version": "2",
+      "version": "3",
       "template": "templates/agents/sinsekvo-openspec-propose.md"
     },
     {
       "name": "sinsekvo-openspec-apply",
       "stage": "apply",
-      "version": "2",
+      "version": "3",
       "template": "templates/agents/sinsekvo-openspec-apply.md"
     },
     {

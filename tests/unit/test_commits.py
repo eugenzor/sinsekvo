@@ -11,12 +11,14 @@ from sinsekvo.execution.commits import (
     archive_message,
     final_message,
     item_message,
+    own_files_message,
     plan_is_committed,
     safe_title,
 )
 from sinsekvo.execution.plan_archive import ArchiveResult
 from sinsekvo.execution.session import StartResult
 from sinsekvo.execution.transitions import TransitionResult
+from sinsekvo.execution.worktree import StatusEntry
 from sinsekvo.persistence.state import Baseline, BaselineEntry, PlanState
 from tests.fixtures.runtime import approved_state
 
@@ -191,3 +193,68 @@ def test_setting_turned_off(tmp_path: Path) -> None:
 def test_unknown_baseline_is_not_committed() -> None:
     assert plan_is_committed(default_config().config, _state(clean=None)) is False
     assert plan_is_committed(default_config().config, None) is False
+
+
+# The commit of Sinsekvo's own files
+
+
+MANAGED = [".claude/agents/sinsekvo-openspec-apply.md", ".claude/skills/sinsekvo-apply/SKILL.md"]
+
+
+def _entries(*paths: str) -> list[StatusEntry]:
+    return [StatusEntry(" M", path) for path in paths]
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        (("sinsekvo/config.yaml",), "Update Sinsekvo configuration"),
+        (("sinsekvo/plans/scholar-radar/plan.md",), "Plan scholar-radar revision 6"),
+        (
+            ("sinsekvo/plans/scholar-radar/plan.md", "sinsekvo/plans/scholar-radar/proposal.md"),
+            "Plan scholar-radar revision 6",
+        ),
+        (
+            ("sinsekvo/config.yaml", "sinsekvo/plans/scholar-radar/plan.md"),
+            "Update Sinsekvo configuration",
+        ),
+        (
+            (".claude/agents/sinsekvo-openspec-apply.md", "sinsekvo/.installation.json"),
+            "Update Sinsekvo configuration",
+        ),
+        (("src/app.py", "sinsekvo/config.yaml"), None),
+        (("sinsekvo/plans/other/plan.md",), None),
+        (("sinsekvo/plans/scholar-radar-2/plan.md",), None),
+        ((), None),
+    ],
+)
+def test_own_files_message(paths: tuple[str, ...], expected: str | None) -> None:
+    assert own_files_message(_entries(*paths), "scholar-radar", 6, MANAGED) == expected
+
+
+def test_rename_source_must_be_own_too() -> None:
+    renamed = [StatusEntry("R ", "sinsekvo/plans/scholar-radar/plan.md", "src/plan.md")]
+
+    assert own_files_message(renamed, "scholar-radar", 2, []) is None
+
+
+@pytest.mark.parametrize(
+    "message", ["Plan scholar-radar revision 6", "Update Sinsekvo configuration"]
+)
+def test_own_files_messages_are_safe(message: str) -> None:
+    assert not set(message) & set(SHELL_CHARACTERS)
+
+
+def test_start_answer_names_the_commit_in_json_and_text() -> None:
+    running = StartResult(
+        "demo",
+        "running",
+        3,
+        True,
+        run_id="r",
+        auto_commit=True,
+        commit_message="Update Sinsekvo configuration",
+    )
+
+    assert running.to_json()["commit"] == {"message": "Update Sinsekvo configuration"}
+    assert "Commit Sinsekvo's own files first: Update Sinsekvo configuration" in running.to_text()

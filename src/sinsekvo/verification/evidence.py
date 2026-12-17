@@ -1,15 +1,19 @@
-"""Evidence files, schema version 1: what a stage worker hands to ``run transition``.
+"""Evidence files, schema version 2: what a stage worker hands to ``run transition``.
 
 An evidence file must lie, with links resolved, inside the plan's
 ``evidence/`` directory, be a regular file of at most 1 MiB and hold one JSON
 object of the kind that belongs to its stage. Sinsekvo reads it, records its
 path and digest, and never changes or deletes it.
+
+Version 2 adds the ``origin`` of a finding and the ``adaptiveRepairs`` of
+implementation evidence. Version 1 is still accepted everywhere, and holds
+none of the members version 2 added.
 """
 
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal, Self
+from typing import Any, Final, Literal, Self
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -21,7 +25,8 @@ from sinsekvo.persistence.runtime import RuntimePaths
 from sinsekvo.persistence.state import EvidenceRef, StageName
 from sinsekvo.verification.fingerprint import Fingerprint
 
-EVIDENCE_SCHEMA_VERSION: Final = 1
+EVIDENCE_SCHEMA_VERSION: Final = 2
+READABLE_SCHEMA_VERSIONS: Final = (1, 2)
 MAX_EVIDENCE_BYTES: Final = 1024 * 1024
 
 EVIDENCE_OUTSIDE_RUNTIME = "evidence.outside_runtime"
@@ -30,6 +35,7 @@ EVIDENCE_MISMATCH = "evidence.mismatch"
 
 Outcome = Literal["passed", "failed", "blocked"]
 Severity = Literal["critical", "major", "minor", "info"]
+Origin = Literal["item", "outside"]
 EvidenceKind = Literal["exploration", "proposal", "implementation", "verification", "archive"]
 
 BLOCKING_SEVERITIES: Final = frozenset({"critical", "major"})
@@ -43,16 +49,38 @@ KIND_OF_STAGE: Final[dict[str, EvidenceKind]] = {
 
 
 class EvidenceFinding(RuntimeRecord):
-    """One observation of the worker; ``file`` and ``line`` are optional."""
+    """One observation of the worker; ``file`` and ``line`` are optional.
+
+    ``origin`` (version 2) says whether the item caused what the finding
+    reports; absent means ``item``, and ``outside`` names the file to repair.
+    """
 
     severity: Severity
     message: NonBlankText
     file: RelativePathText | None = None
     line: int | None = Field(default=None, ge=1)
+    origin: Origin | None = None
+
+    @model_validator(mode="after")
+    def _outside_names_a_file(self) -> Self:
+        if self.origin == "outside" and self.file is None:
+            raise ValueError("a finding with the origin `outside` must name its `file`")
+        return self
+
+    @property
+    def outside(self) -> bool:
+        return self.origin == "outside"
+
+
+class AdaptiveRepair(RuntimeRecord):
+    """One file outside the item that Apply repaired, and the failure it repairs."""
+
+    file: RelativePathText
+    reason: NonBlankText
 
 
 class _Evidence(RuntimeRecord):
-    schema_version: Literal[1]
+    schema_version: Literal[1, 2]
     plan_id: str
     item_id: str | None
     stage: StageName
@@ -64,6 +92,14 @@ class _Evidence(RuntimeRecord):
 
     def blocking_findings(self) -> list[EvidenceFinding]:
         return [finding for finding in self.findings if finding.severity in BLOCKING_SEVERITIES]
+
+    def outside_files(self) -> list[str]:
+        """The files of the findings whose origin is ``outside``, each once, in order."""
+        return list(
+            dict.fromkeys(
+                finding.file for finding in self.findings if finding.outside and finding.file
+            )
+        )
 
 
 class ExplorationEvidence(_Evidence):
@@ -78,6 +114,19 @@ class ProposalEvidence(_Evidence):
 
 class ImplementationEvidence(_Evidence):
     kind: Literal["implementation"]
+    # Version 2, where it is required; ``None`` in version 1.
+    adaptive_repairs: list[AdaptiveRepair] | None = None
+
+    @model_validator(mode="after")
+    def _each_file_once(self) -> Self:
+        files = [repair.file for repair in self.adaptive_repairs or []]
+        repeated = sorted({path for path in files if files.count(path) > 1})
+        if repeated:
+            raise ValueError("adaptiveRepairs lists a file more than once: " + ", ".join(repeated))
+        return self
+
+    def repaired_files(self) -> list[str]:
+        return [repair.file for repair in self.adaptive_repairs or []]
 
 
 class ArchiveEvidence(_Evidence):
@@ -186,16 +235,40 @@ def parse_evidence(raw: bytes, label: str) -> Evidence:
     if not isinstance(document, dict):
         raise _invalid(label, "it must be one JSON object")
     version = document.get("schemaVersion")
-    if type(version) is not int or version != EVIDENCE_SCHEMA_VERSION:
-        raise _invalid(label, f"schemaVersion must be {EVIDENCE_SCHEMA_VERSION}")
+    if type(version) is not int or version not in READABLE_SCHEMA_VERSIONS:
+        raise _invalid(label, "schemaVersion must be 1 or 2")
     kind = document.get("kind")
     model = _MODELS.get(kind) if isinstance(kind, str) else None
     if model is None:
         raise _invalid(label, f"kind {kind!r} is not one of {', '.join(_MODELS)}")
+    problem = _version_problem(document, version, kind)
+    if problem is not None:
+        raise _invalid(label, problem)
     try:
         return model.model_validate_json(raw)
     except ValidationError as error:
         raise _invalid(label, describe_validation_error(error)) from error
+
+
+def _version_problem(document: dict[str, Any], version: int, kind: object) -> str | None:
+    """A member that the declared version does not have, or a version 2 member that is missing.
+
+    Checked on the parsed JSON before the model runs, so that an unknown
+    member stays unknown for each version.
+    """
+    findings = document.get("findings")
+    if version == 1:
+        for index, finding in enumerate(findings if isinstance(findings, list) else []):
+            if isinstance(finding, dict) and "origin" in finding:
+                return f"findings.{index}.origin: unknown member in schemaVersion 1"
+        if "adaptiveRepairs" in document:
+            return "adaptiveRepairs: unknown member in schemaVersion 1"
+    elif kind == "implementation":
+        if "adaptiveRepairs" not in document:
+            return "adaptiveRepairs: Field required"
+        if not isinstance(document["adaptiveRepairs"], list):
+            return "adaptiveRepairs: Input should be a valid list"
+    return None
 
 
 def load_evidence(paths: RuntimePaths, argument: str) -> AcceptedEvidence:

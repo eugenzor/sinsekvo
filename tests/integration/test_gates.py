@@ -7,6 +7,7 @@ from typing import Any
 
 from tests.fixtures.agent import PASSING_CHECK, SimulatedAgent, plan_state, prepare
 from tests.fixtures.cli import CliResult
+from tests.fixtures.engine import events_of
 from tests.fixtures.evidence import check_run, criteria_met, evidence_document, write_evidence
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.repos import add_change, snapshot_tree
@@ -356,3 +357,71 @@ def test_archive_intent_precedes_the_attempt(
     assert pre["verifiedFingerprint"] == item["verification"]["fingerprint"]
     assert pre["verificationEvidence"] == item["verification"]["evidence"]
     assert item["attempts"][-1]["intent"] == f"{INTENTS}/item-001-archive-1.json"
+
+
+def test_verify_does_not_start_on_open_tasks(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    offered = agent.advance_to("001", "verify")
+    agent.add_tasks("sv-demo-001-step", count=7)
+    before = plan_state(initialized_repo)["items"]["001"]["attempts"]
+
+    result = agent.transition("001", "verify", "started", revision=offered["stateRevision"])
+
+    _refused(result, "verify.tasks_open")
+    assert "7 open task(s)" in result.stderr
+    item = plan_state(initialized_repo)["items"]["001"]
+    assert (item["status"], item["stage"], item["verification"]) == ("running", "apply", None)
+    assert item["attempts"] == before
+    assert item["applyRoundStart"] == 2
+    events = events_of(initialized_repo)
+    assert events[-1]["type"] == "stage.returned"
+    assert (events[-1]["data"]["from"], events[-1]["data"]["to"]) == ("verify", "apply")
+    assert events[-1]["data"]["reason"] == "verify.tasks_open"
+    offered = agent.next()
+    assert (offered["stage"], offered["attempt"], offered["attemptOpen"]) == ("apply", 2, False)
+
+
+def test_return_for_open_tasks_opens_a_new_apply_round(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.script[("001", "apply", 1)] = "fail"
+    offered = agent.advance_to("001", "verify")
+    agent.add_tasks("sv-demo-001-step")
+    _refused(
+        agent.transition("001", "verify", "started", revision=offered["stateRevision"]),
+        "verify.tasks_open",
+    )
+
+    step = agent.step()
+
+    assert step.failed is None, step.failed
+    assert plan_state(initialized_repo)["items"]["001"]["stage"] == "verify"
+
+
+def test_complete_change_opens_verify(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    offered = agent.advance_to("001", "verify")
+
+    result = agent.transition("001", "verify", "started", revision=offered["stateRevision"])
+
+    assert result.returncode == 0, result.stderr
+    assert plan_state(initialized_repo)["items"]["001"]["attempts"][-1]["stage"] == "verify"
+
+
+def test_final_stage_reads_no_task_progress(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    offered = agent.advance_to(None, "verify")
+    before = len(fake_openspec.invocations_by(None))
+
+    result = agent.transition(None, "verify", "started", revision=offered["stateRevision"])
+
+    assert result.returncode == 0, result.stderr
+    assert all(
+        argv[:2] != ["instructions", "apply"]
+        for argv in fake_openspec.invocations_by(None)[before:]
+    )

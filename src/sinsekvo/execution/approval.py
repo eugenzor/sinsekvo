@@ -4,6 +4,11 @@ An approval binds to the digest of the plan, not to its revision number.
 Completed items are immutable, started items keep their change ID, and the
 declared revision never decreases. Invalidation is one function, used by
 every command that finds the approved content changed.
+
+A started, unfinished item whose definition differs from the one recorded at
+its first attempt is amended: the approval names it, and an amended item at
+Apply, Verify or Archive returns to Propose, so that its OpenSpec change is
+brought in line with the new definition before implementation continues.
 """
 
 import json
@@ -20,6 +25,7 @@ from sinsekvo.persistence.events import new_transition
 from sinsekvo.persistence.lock import LockRecord, command_lock, release
 from sinsekvo.persistence.runtime import RuntimePaths, require_runtime_directory
 from sinsekvo.persistence.state import (
+    STATE_SCHEMA_VERSION,
     Approval,
     FinalState,
     ItemState,
@@ -40,6 +46,9 @@ APPROVAL_MISSING = "approval.missing"
 COMPLETED_ITEM_CHANGED = "approval.completed_item_changed"
 STARTED_ITEM_CHANGED = "approval.started_item_changed"
 REVISION_REGRESSED = "approval.revision_regressed"
+APPROVAL_NOTE_INVALID = "approval.note_invalid"
+PLAN_AMENDED = "plan.amended"
+NOTE_LIMIT = 500
 ITEM_BEFORE_STARTED = "approval.item_before_started"
 PLAN_COMPLETED = "plan.completed"
 PLAN_ARCHIVED = "plan.archived"
@@ -58,6 +67,19 @@ def normalize_digest_argument(value: str) -> str:
             remediation="pass the digest that `sinsekvo plan validate` reports",
         )
     return DIGEST_PREFIX + digits
+
+
+def validate_note(note: str | None) -> str | None:
+    """One line of at most 500 characters that is not blank."""
+    if note is None:
+        return None
+    if not note.strip() or len(note) > NOTE_LIMIT or any(c in note for c in "\r\n\0"):
+        raise InvalidInputError(
+            f"--note must be one non-blank line of at most {NOTE_LIMIT} characters",
+            code=APPROVAL_NOTE_INVALID,
+            remediation="state the reason for the approval in one line",
+        )
+    return note
 
 
 def item_definition_digest(item: PlanItem) -> str:
@@ -135,10 +157,13 @@ class ApproveResult:
                 f"Plan {self.plan_id} revision {self.approval.plan_revision} is already approved "
                 f"({self.approval.digest})"
             )
-        return (
+        text = (
             f"Approved plan {self.plan_id} revision {self.approval.plan_revision} "
             f"({self.approval.digest}); status {self.status}"
         )
+        if self.approval.amended_items:
+            text += "; amended items: " + ", ".join(self.approval.amended_items)
+        return text
 
 
 def _check_immutable(state: PlanState, plan: Plan) -> None:
@@ -207,6 +232,31 @@ def _synchronized_items(state: PlanState, plan: Plan) -> tuple[dict[str, ItemSta
     return items, removed
 
 
+def _amend(record: ItemState, digest: str, stamp: str) -> bool:
+    """Record a changed definition of a started item; ``True`` when it was amended.
+
+    An item started before definitions were recorded gets the current one and
+    is not treated as amended. An amended item at Apply, Verify or Archive
+    returns to Propose, running, without a blocker or a verification; its open
+    attempt is closed as ``interrupted``. Attempts and checkpoints are kept.
+    """
+    recorded = record.definition_digest
+    record.definition_digest = digest
+    if recorded is None or recorded == digest:
+        return False
+    if record.stage in ("apply", "verify", "archive"):
+        for attempt in record.attempts:
+            if attempt.result == "open":
+                attempt.result = "interrupted"
+                attempt.reason = PLAN_AMENDED
+                attempt.finished_at = stamp
+        record.stage = "propose"
+        record.status = "running"
+        record.blocker = None
+        record.verification = None
+    return True
+
+
 def _new_state(paths: RuntimePaths, plan: Plan, approval: Approval, at: datetime) -> PlanState:
     stamp = format_timestamp(at)
     transition = new_transition(
@@ -220,10 +270,12 @@ def _new_state(paths: RuntimePaths, plan: Plan, approval: Approval, at: datetime
             "planRevision": approval.plan_revision,
             "itemsAdded": [item.id for item in plan.items],
             "itemsRemoved": [],
+            "note": approval.note,
+            "amendedItems": [],
         },
     )
     return PlanState(
-        schema_version=1,
+        schema_version=STATE_SCHEMA_VERSION,
         plan_id=paths.plan_id,
         state_revision=1,
         last_transition=transition,
@@ -245,10 +297,15 @@ def _new_state(paths: RuntimePaths, plan: Plan, approval: Approval, at: datetime
 
 
 def approve_plan(
-    workspace: Workspace, plan_id: str, digest_argument: str, at: datetime
+    workspace: Workspace,
+    plan_id: str,
+    digest_argument: str,
+    at: datetime,
+    note: str | None = None,
 ) -> ApproveResult:
     """Record the approval of the plan's current content under a command lock."""
     expected = normalize_digest_argument(digest_argument)
+    note = validate_note(note)
     paths = workspace.runtime(plan_id)
     require_runtime_directory(workspace.layout)
     with command_lock(workspace.layout, plan_id=plan_id, command="plan approve", at=at):
@@ -303,6 +360,7 @@ def approve_plan(
             algorithm="sha256",
             digest_version=valid.digest.version,
             approved_at=format_timestamp(at),
+            note=note,
         )
         if state is None:
             paths.directory.mkdir(exist_ok=True)
@@ -314,7 +372,8 @@ def approve_plan(
         else:
             updated = _approved_again(state, plan, approval, at)
         persist(paths, updated)
-        return ApproveResult(plan_id, True, approval, updated.status, updated.state_revision)
+        recorded = updated.approval if updated.approval is not None else approval
+        return ApproveResult(plan_id, True, recorded, updated.status, updated.state_revision)
 
 
 def _approved_again(state: PlanState, plan: Plan, approval: Approval, at: datetime) -> PlanState:
@@ -322,6 +381,15 @@ def _approved_again(state: PlanState, plan: Plan, approval: Approval, at: dateti
     known = set(state.items)
     updated = next_state(state, new_transition("plan.approved", at, run_id=None, item_id=None))
     items, removed = _synchronized_items(updated, plan)
+    stamp = updated.last_transition.at
+    amended = [
+        item.id
+        for item in plan.items
+        if items[item.id].attempts
+        and items[item.id].status != "completed"
+        and _amend(items[item.id], item_definition_digest(item), stamp)
+    ]
+    approval = approval.model_copy(update={"amended_items": amended})
     updated.items = items
     updated.approval = approval
     updated.approvals.append(approval)
@@ -332,6 +400,8 @@ def _approved_again(state: PlanState, plan: Plan, approval: Approval, at: dateti
         "planRevision": approval.plan_revision,
         "itemsAdded": [item_id for item_id in items if item_id not in known],
         "itemsRemoved": removed,
+        "note": approval.note,
+        "amendedItems": amended,
     }
     return updated
 

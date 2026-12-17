@@ -75,6 +75,11 @@ def status_arguments(plan_id: str) -> tuple[str, ...]:
     )
 
 
+def all_status_arguments() -> tuple[str, ...]:
+    """The status command line with the plan directories; only the runtime directory is left out."""
+    return (*STATUS_ARGS, "--", ".", RUNTIME_PATHSPEC)
+
+
 def parse_porcelain(output: str) -> list[StatusEntry]:
     """Entries of ``git status --porcelain=v1 -z``; a rename is followed by its source path."""
     fields = output.split("\0")
@@ -103,6 +108,12 @@ def parse_porcelain(output: str) -> list[StatusEntry]:
 def uncommitted_changes(root: Path, plan_id: str) -> list[StatusEntry]:
     """Uncommitted and untracked, not ignored, changes outside the plan and runtime directories."""
     result = _require_success(_git(root, status_arguments(plan_id)))
+    return parse_porcelain(result.stdout)
+
+
+def all_uncommitted_changes(root: Path) -> list[StatusEntry]:
+    """Uncommitted and untracked, not ignored, changes anywhere but in the runtime directory."""
+    result = _require_success(_git(root, all_status_arguments()))
     return parse_porcelain(result.stdout)
 
 

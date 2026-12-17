@@ -11,6 +11,7 @@ from tests.fixtures.cli import run_cli
 from tests.fixtures.engine import lock_path
 from tests.fixtures.fake import FakeOpenSpec
 from tests.fixtures.plans import ItemSpec, chained_items
+from tests.fixtures.reconciling import set_checkbox
 from tests.fixtures.runtime import runtime_snapshot
 
 PLAN = "sinsekvo/plans/demo/plan.md"
@@ -131,7 +132,7 @@ def test_item_in_progress(initialized_repo: Path, fake_openspec: FakeOpenSpec) -
 def test_missing_checkmark(initialized_repo: Path, fake_openspec: FakeOpenSpec) -> None:
     agent = prepare(initialized_repo, fake_openspec)
     agent.advance_to("002", "explore")
-    _set_marker(initialized_repo, "sv-demo-001-step", checked=False)
+    set_checkbox(initialized_repo, "001", checked=False)
 
     document = agent.next()
 
@@ -361,3 +362,61 @@ def test_failed_verification_for_the_repair(
     assert (
         document["failedVerification"] == "sinsekvo/.runtime/demo/evidence/item-001-verify-1.json"
     )
+
+
+DEFAULT_PATTERNS = ["tests/**", "test/**", "**/__tests__/**", "**/*.test.*", "**/*.spec.*"]
+
+
+def test_context_names_the_default_repair_policy(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.advance_to("001", "apply")
+    before = runtime_snapshot(initialized_repo)
+
+    context = agent.context("001")
+
+    assert context["adaptiveRepair"] == {"paths": DEFAULT_PATTERNS, "remaining": 5, "recorded": []}
+    assert context["amended"] is False
+    assert runtime_snapshot(initialized_repo) == before
+
+
+def test_context_lists_the_recorded_repair(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec)
+    agent.outside_file = "tests/agent_evals/stub_agent.py"
+    agent.script[("001", "verify", 1)] = "fail-outside"
+    agent.script[("001", "apply", 2)] = "repair"
+    agent.advance_to("001", "verify")
+    agent.step()
+    agent.step()
+    assert agent.next()["stage"] == "verify"
+
+    repair = agent.context("001")["adaptiveRepair"]
+
+    assert repair["recorded"] == [{"attempt": 2, "files": ["tests/agent_evals/stub_agent.py"]}]
+    assert repair["remaining"] == 4
+    assert agent.context("002")["adaptiveRepair"]["recorded"] == []
+
+
+def test_final_context_has_no_repair_policy(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    agent = prepare(initialized_repo, fake_openspec, chained_items(1))
+    agent.advance_to(None, "verify")
+
+    context = agent.context(None)
+
+    assert (context["adaptiveRepair"], context["amended"]) == (None, False)
+
+
+def test_context_follows_the_configured_policy(
+    initialized_repo: Path, fake_openspec: FakeOpenSpec
+) -> None:
+    prepare(initialized_repo, fake_openspec, start=False)
+    configure(initialized_repo, execution={"adaptive_repair": {"paths": [], "max_per_plan": 2}})
+
+    result = run_cli("run", "context", "demo", "001", "--json", cwd=initialized_repo)
+
+    assert result.json()["adaptiveRepair"] == {"paths": [], "remaining": 2, "recorded": []}

@@ -6,18 +6,21 @@ failure is persisted first and then reported with exit code 3, so the error
 names the gate while the state already records the failed attempt.
 """
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal, NoReturn
 
 from sinsekvo.core.clock import format_timestamp
 from sinsekvo.errors import BlockedError, InvalidInputError, LockConflictError
 from sinsekvo.execution import gates
-from sinsekvo.execution.approval import approval_mismatch, invalidate
+from sinsekvo.execution.approval import approval_mismatch, invalidate, item_definition_digest
 from sinsekvo.execution.bookkeeping import (
     accept_plan,
     close_attempt,
     complete_item,
+    return_to_apply,
     return_to_verify,
 )
 from sinsekvo.execution.commits import (
@@ -42,12 +45,15 @@ from sinsekvo.execution.policy import (
     STAGE_FAILED,
     Target,
     block,
+    enter_apply,
+    exhausted_message,
     has_budget,
     next_attempt_number,
     open_attempt,
-    used_budget,
 )
 from sinsekvo.execution.provenance import PROVENANCE_MISMATCH, mismatches, observed
+from sinsekvo.execution.repair_policy import Refusal, admit
+from sinsekvo.execution.usage import collect_usage
 from sinsekvo.openspec.inspect import find_archives
 from sinsekvo.persistence.events import TransitionType, new_transition
 from sinsekvo.persistence.intents import read_intent, stage_intent_name, write_intent
@@ -62,6 +68,7 @@ from sinsekvo.persistence.state import (
     PlanState,
     Provenance,
     StageName,
+    Usage,
     Verification,
     load_for_update,
     load_state,
@@ -71,6 +78,7 @@ from sinsekvo.persistence.state import (
 from sinsekvo.plans.models import PlanItem
 from sinsekvo.verification.evidence import (
     AcceptedEvidence,
+    ImplementationEvidence,
     VerificationEvidence,
     current_digest,
     load_evidence,
@@ -83,6 +91,7 @@ STALE_REVISION = "state.stale_revision"
 CONFIG_CHANGED = "config.changed_during_run"
 VERIFICATION_STALE = "verification.stale"
 EVIDENCE_INVALID = "evidence.invalid"
+VERIFY_TASKS_OPEN = "verify.tasks_open"
 
 Outcome = Literal["started", "passed", "failed", "blocked"]
 
@@ -113,6 +122,8 @@ class TransitionRequest:
     evidence: str | None = None
     observed_model: str | None = None
     observed_effort: str | None = None
+    # The workers whose usage is recorded with the attempt the transition closes.
+    worker_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -170,6 +181,10 @@ class _Step:
     valid: ValidPlan
     item: PlanItem | None
     at: datetime
+    # The files outside the item that the closing Apply attempt repaired, once admitted.
+    repaired: list[str] = field(default_factory=list)
+    # The usage of the closing attempt's workers, once collected; ``None`` when unknown.
+    usage: Usage | None = None
 
     @property
     def stamp(self) -> str:
@@ -185,6 +200,11 @@ class _Step:
     @property
     def max_attempts(self) -> int:
         return self.workspace.loaded.config.execution.max_attempts_per_stage
+
+    def admit_repair(self, files: list[str]) -> Refusal | None:
+        """Ask the repair policy of the current configuration about ``files``."""
+        config = self.workspace.loaded.config
+        return admit(self.state, files, config.execution.adaptive_repair, config.openspec.root)
 
     def target_of(self, state: PlanState) -> Target:
         return state.final if self.item is None else state.items[self.item.id]
@@ -246,9 +266,18 @@ class _Step:
 
 
 def run_transition(
-    workspace: Workspace, request: TransitionRequest, at: datetime
+    workspace: Workspace,
+    request: TransitionRequest,
+    at: datetime,
+    *,
+    home: Path | None = None,
+    notify: Callable[[str], None] | None = None,
 ) -> TransitionResult:
-    """Apply one requested transition under the state mutex."""
+    """Apply one requested transition under the state mutex.
+
+    ``home`` is where the usage of the named workers is looked for, and
+    ``notify`` receives the one diagnostic of a usage that is unknown.
+    """
     require_one_target(request.item_id, request.final)
     paths = workspace.runtime(request.plan_id)
     verify_run_owner(
@@ -264,7 +293,11 @@ def run_transition(
         step = _prepare(workspace, paths, lock, request, at)
         if request.outcome == "started":
             return _start(step)
-        return _close(step)
+        return _close(step, home, notify or _ignore)
+
+
+def _ignore(_: str) -> None:
+    return None
 
 
 def _prepare(
@@ -409,7 +442,8 @@ def _check_start_edge(step: _Step) -> None:
         )
     if not has_budget(target, stage, step.approval_digest, step.max_attempts):
         raise BlockedError(
-            f"no attempt of `{stage}` is left under the current approval", code=ATTEMPTS_EXHAUSTED
+            exhausted_message(target, stage, step.approval_digest, step.max_attempts),
+            code=ATTEMPTS_EXHAUSTED,
         )
 
 
@@ -430,6 +464,10 @@ def _entry_gate(step: _Step) -> dict[str, Any] | None:
         missing = gates.require_active(adapter, change_id)
         if missing is not None:
             _block_on_entry(step, missing)
+    if stage == "verify":
+        remaining = adapter.apply_progress(change_id).progress.remaining
+        if remaining > 0:
+            _return_for_open_tasks(step, remaining)
     if stage == "apply":
         progress = adapter.apply_progress(change_id).progress
         return {"tasks": progress.model_dump(mode="json")}
@@ -445,6 +483,23 @@ def _entry_gate(step: _Step) -> dict[str, Any] | None:
             "verificationEvidence": verification.evidence.model_dump(mode="json"),
         }
     return None
+
+
+def _return_for_open_tasks(step: _Step, remaining: int) -> NoReturn:
+    """Verify does not start on a change with open tasks: back to Apply, no attempt opened."""
+    return_to_apply(
+        step.paths,
+        step.state,
+        _item_id(step),
+        step.at,
+        {"outcome": "started", "reason": VERIFY_TASKS_OPEN, "remainingTasks": remaining},
+    )
+    raise BlockedError(
+        f"change `{step.change_id}` has {remaining} open task(s); Verify starts only on a "
+        "change without open tasks, so the item returned to `apply`",
+        code=VERIFY_TASKS_OPEN,
+        remediation="run Apply to finish the tasks; `sinsekvo run next` offers it",
+    )
 
 
 def _start(step: _Step) -> TransitionResult:
@@ -486,11 +541,15 @@ def _start(step: _Step) -> TransitionResult:
             evidence=None,
             intent=intent,
             provenance=_requested_provenance(step),
+            usage=None,
         )
     )
     target.status = "running"
-    if stage == "propose" and isinstance(target, ItemState):
-        target.change_owned = True
+    if isinstance(target, ItemState) and step.item is not None:
+        if target.definition_digest is None:
+            target.definition_digest = item_definition_digest(step.item)
+        if stage == "propose":
+            target.change_owned = True
     updated.status = "running"
     persist(step.paths, updated)
     return step.result(updated, number)
@@ -524,7 +583,7 @@ def _load_closing_evidence(step: _Step, attempt: Attempt) -> AcceptedEvidence | 
 def _close_attempt(
     target: Target, number: int, step: _Step, result: AttemptResult, reason: str | None
 ) -> Attempt:
-    return close_attempt(
+    closed = close_attempt(
         target,
         step.request.stage,
         number,
@@ -533,27 +592,43 @@ def _close_attempt(
         reason,
         observed_model=step.request.observed_model,
         observed_effort=step.request.observed_effort,
+        usage=step.usage,
     )
+    closed.adaptive_repair = list(step.repaired)
+    return closed
 
 
 def _apply_failure_rule(
-    step: _Step, updated: PlanState, *, code: str, message: str, gate_failed: bool
+    step: _Step,
+    updated: PlanState,
+    *,
+    code: str,
+    message: str,
+    gate_failed: bool,
+    outside: list[str] | None = None,
 ) -> None:
-    """After a failed attempt: retry within budget, repair Verify in Apply, or block."""
+    """After a failed attempt: retry within budget, repair Verify in Apply, or block.
+
+    A failed verification that names failures outside the item returns to
+    Apply only when the repair policy admits their files; that is asked
+    before the budget.
+    """
     target = step.target_of(updated)
     stage = step.request.stage
     digest = step.approval_digest
     limit = step.max_attempts
-    exhausted = step.blocker(ATTEMPTS_EXHAUSTED, _exhausted(target, stage, digest, code, message))
+    exhausted = step.blocker(
+        ATTEMPTS_EXHAUSTED,
+        exhausted_message(target, stage, digest, limit, f"[{code}] {message}"),
+    )
+    refusal = step.admit_repair(outside) if outside else None
     if step.item is None or (stage == "archive" and gate_failed):
         block(target, step.blocker(code, message))
+    elif refusal is not None:
+        block(target, step.blocker(refusal.code, refusal.message))
     elif stage == "verify" and not gate_failed and isinstance(target, ItemState):
-        repairable = has_budget(target, "verify", digest, limit) and has_budget(
-            target, "apply", digest, limit
-        )
-        if repairable:
-            target.stage = "apply"
-            target.verification = None
+        if has_budget(target, "verify", digest, limit):
+            enter_apply(target)
             target.status = "running"
         else:
             block(target, exhausted)
@@ -565,15 +640,34 @@ def _apply_failure_rule(
         updated.status = "blocked"
 
 
-def _exhausted(target: Target, stage: str, digest: str, code: str, message: str) -> str:
-    used = used_budget(target.attempts, stage, digest)
-    return (
-        f"`{stage}` failed in {used} attempt(s) under the current approval; "
-        f"last: [{code}] {message}"
+def _admit_reported_repairs(
+    step: _Step, attempt: Attempt, accepted: AcceptedEvidence | None, data: dict[str, Any]
+) -> None:
+    """Admit the adaptive repairs an Apply attempt reports, or block the item at Apply."""
+    document = None if accepted is None else accepted.document
+    if step.item is None or not isinstance(document, ImplementationEvidence):
+        return
+    files = document.repaired_files()
+    if not files:
+        return
+    refusal = step.admit_repair(files)
+    if refusal is None:
+        step.repaired = files
+        data["adaptiveRepair"] = list(files)
+        return
+    updated = step.transitioned(
+        "stage.blocked", {**data, "reason": refusal.code, "refusedRepair": list(refusal.files)}
     )
+    target = step.target_of(updated)
+    _close_attempt(target, attempt.number, step, "blocked", refusal.code).evidence = (
+        None if accepted is None else accepted.ref
+    )
+    block(target, step.blocker(refusal.code, refusal.message))
+    updated.status = "blocked"
+    _fail_and_persist(step, updated, GateFailure(refusal.code, refusal.message))
 
 
-def _close(step: _Step) -> TransitionResult:
+def _close(step: _Step, home: Path | None, notify: Callable[[str], None]) -> TransitionResult:
     request = step.request
     target = step.target
     if request.stage != target.stage:
@@ -582,6 +676,8 @@ def _close(step: _Step) -> TransitionResult:
     if attempt is None:
         raise _invalid(f"no attempt of `{request.stage}` is open")
     accepted = _load_closing_evidence(step, attempt)
+    # Every path from here closes the attempt; ownership, revision and approval are checked.
+    step.usage = collect_usage(step.workspace.loaded.config, home, request.worker_ids, notify)
     reported = mismatches(
         attempt.provenance, observed(request.observed_model), observed(request.observed_effort)
     )
@@ -601,6 +697,7 @@ def _close(step: _Step) -> TransitionResult:
         block(step.target_of(updated), step.blocker(PROVENANCE_MISMATCH, message))
         updated.status = "blocked"
         _fail_and_persist(step, updated, GateFailure(PROVENANCE_MISMATCH, message))
+    _admit_reported_repairs(step, attempt, accepted, data)
     if request.outcome == "blocked":
         message = (
             accepted.document.summary if accepted else "the worker reported the stage as blocked"
@@ -617,11 +714,23 @@ def _close(step: _Step) -> TransitionResult:
         message = (
             accepted.document.summary if accepted else "the worker reported the stage as failed"
         )
+        outside = (
+            accepted.document.outside_files()
+            if accepted is not None and request.stage == "verify" and step.item is not None
+            else []
+        )
         updated = step.transitioned("stage.failed", {**data, "reason": STAGE_FAILED})
         _close_attempt(
             step.target_of(updated), attempt.number, step, "failed", STAGE_FAILED
         ).evidence = evidence_ref
-        _apply_failure_rule(step, updated, code=STAGE_FAILED, message=message, gate_failed=False)
+        _apply_failure_rule(
+            step,
+            updated,
+            code=STAGE_FAILED,
+            message=message,
+            gate_failed=False,
+            outside=outside,
+        )
         persist(step.paths, updated)
         return step.result(updated, attempt.number)
     if accepted is None:
@@ -693,7 +802,10 @@ def _pass(
     target.checkpoints[stage] = Checkpoint(
         attempt=attempt.number, at=step.stamp, evidence=accepted.ref
     )
-    target.stage = _NEXT_STAGE[stage]
+    if _NEXT_STAGE[stage] == "apply" and isinstance(target, ItemState):
+        enter_apply(target)
+    else:
+        target.stage = _NEXT_STAGE[stage]
     target.status = "running"
     if stage == "verify" and isinstance(target, ItemState):
         document = accepted.document
@@ -755,6 +867,7 @@ def _complete_item(
         data=data,
         observed_model=step.request.observed_model,
         observed_effort=step.request.observed_effort,
+        usage=step.usage,
     )
     message = step.commit_message(item_message(item.title, item.change_id))
     return step.result(updated, attempt.number, message)
@@ -774,6 +887,7 @@ def _accept_plan(
         data=data,
         observed_model=step.request.observed_model,
         observed_effort=step.request.observed_effort,
+        usage=step.usage,
     )
     if step.workspace.loaded.config.execution.archive_plan_automatically:
         archive_plan(

@@ -3,11 +3,13 @@
 import pytest
 
 from sinsekvo.core.identifiers import (
+    WORKER_ID_MAX_LENGTH,
     IdentifierKind,
     validate_change_id,
     validate_identifier,
     validate_item_id,
     validate_plan_id,
+    validate_worker_id,
 )
 from sinsekvo.errors import InvalidInputError
 
@@ -66,3 +68,32 @@ def test_length_limits(kind: IdentifierKind, limit: int) -> None:
 def test_non_string_is_rejected() -> None:
     with pytest.raises(InvalidInputError):
         validate_identifier(7, IdentifierKind.PLAN)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", ["a1b2c3", "agent_7-X", "A" * WORKER_ID_MAX_LENGTH, "0"])
+def test_valid_worker_identifiers_are_accepted(value: str) -> None:
+    assert validate_worker_id(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "../../etc",
+        "a/b",
+        "a\\b",
+        ".",
+        "..",
+        "a.b",
+        "a b",
+        "a\x00b",
+        "a\nb",
+        "\u00e9",
+        "A" * (WORKER_ID_MAX_LENGTH + 1),
+    ],
+)
+def test_malformed_worker_identifiers_are_rejected(value: str) -> None:
+    with pytest.raises(InvalidInputError) as caught:
+        validate_worker_id(value)
+
+    assert caught.value.code == "identifier.invalid"

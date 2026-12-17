@@ -43,7 +43,7 @@ from sinsekvo.openspec.compat import (
     classify,
     format_tested_releases,
 )
-from sinsekvo.openspec.workflows import discover_workflows
+from sinsekvo.openspec.workflows import OPTIONAL_SKILL_FALLBACKS, discover_workflows
 
 REPOSITORY_ROOT = "repository.root"
 PROJECT_LAYOUT = "project.layout"
@@ -270,7 +270,7 @@ def check_openspec_workflows(context: DoctorContext) -> list[Finding]:
                     OPENSPEC_WORKFLOWS,
                     "info",
                     f"optional OpenSpec skill `{skill.name}` is not installed; "
-                    "archiving merges specifications inline without it",
+                    + OPTIONAL_SKILL_FALLBACKS[skill.name],
                 )
             )
     return findings
